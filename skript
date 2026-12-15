@@ -1,6 +1,6 @@
 -- ============================================================
 -- AutoCoinFarm для Xeno — всё в одном скрипте
--- Меню в CoreGui, отладка через print, автопоиск монет
+-- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -22,9 +22,34 @@ local function log(...)
 	print("[XenoCoinFarm]", ...)
 end
 
+-- ========== ОПРЕДЕЛЕНИЕ ЛОББИ / РАУНД ==========
+-- Проверяем несколько признаков: Neutral, атрибут PlayerState, имя команды
+local function isInLobby()
+	-- Признак 1: Neutral == true обычно означает лобби/вне раунда
+	if LocalPlayer.Neutral == true then
+		return true
+	end
+
+	-- Признак 2: атрибут PlayerState
+	local state = LocalPlayer:GetAttribute("PlayerState")
+	if state == "InLobby" or state == "Lobby" then
+		return true
+	end
+
+	-- Признак 3: имя команды содержит lobby/spectator
+	local team = LocalPlayer.Team
+	if team then
+		local n = team.Name:lower()
+		if n:find("lobby") or n:find("spectator") then
+			return true
+		end
+	end
+
+	return false
+end
+
 -- ========== ПОЛУЧЕНИЕ GUI-КОНТЕЙНЕРА ==========
 local function getGuiParent()
-	-- Пробуем gethui() (Xeno/Synapse), потом CoreGui, потом PlayerGui
 	if gethui then
 		local ok, hui = pcall(gethui)
 		if ok and hui then
@@ -41,11 +66,6 @@ local function getGuiParent()
 end
 
 -- ========== ПОИСК МОНЕТ ==========
--- Ищем объекты, которые могут быть монетами:
--- 1) в папке Coins
--- 2) по имени Coin
--- 3) по атрибуту Coin
--- 4) по имени, содержащему "coin" (без учёта регистра)
 local function isCoinCandidate(obj)
 	if not obj:IsA("BasePart") then return false end
 	local name = obj.Name:lower()
@@ -85,11 +105,46 @@ local function findNearestCoin(position)
 	return nearest
 end
 
--- ========== НОКЛИП ==========
-local function setNoClip(character, enabled)
+-- ========== ПОСТОЯННЫЙ НОКЛИП ==========
+local noclipConnection = nil
+
+local function enableNoClip(character)
 	for _, part in character:GetDescendants() do
 		if part:IsA("BasePart") then
-			part.CanCollide = not enabled
+			part.CanCollide = false
+		end
+	end
+
+	if noclipConnection then
+		noclipConnection:Disconnect()
+	end
+
+	noclipConnection = RunService.Stepped:Connect(function()
+		local char = LocalPlayer.Character
+		if not char then return end
+		for _, part in char:GetDescendants() do
+			if part:IsA("BasePart") and part.CanCollide then
+				part.CanCollide = false
+			end
+		end
+	end)
+end
+
+local function disableNoClip(character)
+	if noclipConnection then
+		noclipConnection:Disconnect()
+		noclipConnection = nil
+	end
+
+	if character then
+		for _, part in character:GetDescendants() do
+			if part:IsA("BasePart") then
+				if part.Name == "HumanoidRootPart" then
+					part.CanCollide = false
+				else
+					part.CanCollide = true
+				end
+			end
 		end
 	end
 end
@@ -104,7 +159,7 @@ local function flyToCoin(coin)
 
 	humanoid.PlatformStand = true
 	root.Anchored = false
-	setNoClip(character, true)
+	enableNoClip(character)
 
 	local connection
 	local arrived = false
@@ -139,7 +194,7 @@ local function flyToCoin(coin)
 		connection:Disconnect()
 	end
 
-	setNoClip(character, false)
+	disableNoClip(character)
 	humanoid.PlatformStand = false
 	return arrived
 end
@@ -149,6 +204,12 @@ local function startAutoFarm()
 	task.spawn(function()
 		log("Авто-фарм запущен")
 		while autoFarmEnabled and LocalPlayer.Parent do
+			-- Проверка: если в лобби — ничего не делаем
+			if isInLobby() then
+				task.wait(1)
+				continue
+			end
+
 			local character = LocalPlayer.Character
 			if not character then
 				task.wait(0.5)
@@ -214,7 +275,7 @@ local function createMenu()
 	toggleButton.Parent = screenGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 270, 0, 230)
+	panel.Size = UDim2.new(0, 270, 0, 260)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	panel.Visible = false
@@ -273,6 +334,15 @@ local function createMenu()
 	counterLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
 	counterLabel.Parent = panel
 
+	local stateLabel = Instance.new("TextLabel")
+	stateLabel.Size = UDim2.new(1, -20, 0, 30)
+	stateLabel.Position = UDim2.new(0, 10, 0, 190)
+	stateLabel.Text = "Статус: ..."
+	stateLabel.TextScaled = true
+	stateLabel.BackgroundTransparency = 1
+	stateLabel.TextColor3 = Color3.fromRGB(150, 200, 255)
+	stateLabel.Parent = panel
+
 	local function applySpeed()
 		local num = tonumber(slider.Text)
 		if not num then
@@ -304,10 +374,12 @@ local function createMenu()
 		panel.Visible = not panel.Visible
 	end)
 
+	-- Обновление счётчика и статуса
 	task.spawn(function()
 		while screenGui.Parent do
 			counterLabel.Text = "Собрано: " .. coinsCollected
-			task.wait(0.2)
+			stateLabel.Text = isInLobby() and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
+			task.wait(0.3)
 		end
 	end)
 
