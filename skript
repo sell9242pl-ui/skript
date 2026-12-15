@@ -1,35 +1,44 @@
 
 -- ============================================================
--- XENO HUB | Modern UI
+-- XENO HUB | RGB EDITION
 -- Single-file Roblox Studio LocalScript
 -- ============================================================
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
+
+-- CLEANUP
+local old = PlayerGui:FindFirstChild("XenoHub")
+if old then old:Destroy() end
 
 local COLORS = {
     Background = Color3.fromRGB(13, 17, 27),
     Panel = Color3.fromRGB(21, 28, 43),
     Element = Color3.fromRGB(29, 39, 57),
-    Accent = Color3.fromRGB(40, 190, 255),
     White = Color3.fromRGB(240, 245, 255),
     Gray = Color3.fromRGB(145, 160, 180),
     Green = Color3.fromRGB(65, 220, 145),
     Red = Color3.fromRGB(255, 85, 100)
 }
 
-local old = PlayerGui:FindFirstChild("XenoHub")
-if old then old:Destroy() end
+local connections = {}
+local function track(connection)
+    table.insert(connections, connection)
+    return connection
+end
 
 local function create(class, props, parent)
     local obj = Instance.new(class)
+
     for key, value in pairs(props) do
         obj[key] = value
     end
+
     obj.Parent = parent
     return obj
 end
@@ -41,12 +50,19 @@ local function corner(parent, radius)
 end
 
 local function tween(obj, props, duration)
-    TweenService:Create(
+    local t = TweenService:Create(
         obj,
-        TweenInfo.new(duration or 0.2),
+        TweenInfo.new(duration or 0.25, Enum.EasingStyle.Quart,
+            Enum.EasingDirection.Out),
         props
-    ):Play()
+    )
+    t:Play()
+    return t
 end
+
+-- ============================================================
+-- GUI
+-- ============================================================
 
 local gui = create("ScreenGui", {
     Name = "XenoHub",
@@ -59,28 +75,33 @@ local main = create("Frame", {
     Size = UDim2.fromOffset(390, 430),
     Position = UDim2.new(0.5, -195, 0.5, -215),
     BackgroundColor3 = COLORS.Background,
-    BorderSizePixel = 0
+    BorderSizePixel = 0,
+    ClipsDescendants = true
 }, gui)
 
 corner(main, 14)
 
-create("UIStroke", {
-    Color = COLORS.Accent,
-    Transparency = 0.65,
-    Thickness = 1.2
+local mainStroke = create("UIStroke", {
+    Color = Color3.fromRGB(0, 200, 255),
+    Thickness = 1.5,
+    Transparency = 0.1
 }, main)
 
+-- ============================================================
 -- HEADER
+-- ============================================================
 
 local header = create("Frame", {
+    Name = "Header",
     Size = UDim2.new(1, 0, 0, 65),
     BackgroundColor3 = COLORS.Panel,
-    BorderSizePixel = 0
+    BorderSizePixel = 0,
+    ZIndex = 3
 }, main)
 
 corner(header, 14)
 
-create("TextLabel", {
+local title = create("TextLabel", {
     Position = UDim2.fromOffset(18, 8),
     Size = UDim2.fromOffset(220, 28),
     BackgroundTransparency = 1,
@@ -88,49 +109,64 @@ create("TextLabel", {
     TextColor3 = COLORS.White,
     TextSize = 23,
     Font = Enum.Font.GothamBold,
-    TextXAlignment = Enum.TextXAlignment.Left
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 4
 }, header)
 
-create("TextLabel", {
+local subtitle = create("TextLabel", {
     Position = UDim2.fromOffset(19, 36),
     Size = UDim2.fromOffset(220, 18),
     BackgroundTransparency = 1,
-    Text = "CONTROL PANEL  •  MM2",
+    Text = "RGB EDITION  •  UI",
     TextColor3 = COLORS.Gray,
     TextSize = 10,
     Font = Enum.Font.GothamMedium,
-    TextXAlignment = Enum.TextXAlignment.Left
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 4
 }, header)
 
 local minimize = create("TextButton", {
     Size = UDim2.fromOffset(35, 35),
     Position = UDim2.new(1, -48, 0, 15),
     BackgroundColor3 = COLORS.Element,
-    Text = "—",
+    Text = "−",
     TextColor3 = COLORS.White,
-    TextSize = 20,
-    Font = Enum.Font.GothamBold
+    TextSize = 23,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false,
+    ZIndex = 5
 }, header)
 
 corner(minimize, 8)
 
--- DRAG WINDOW
+-- ============================================================
+-- DRAG
+-- ============================================================
 
 local dragging = false
 local dragStart
 local startPosition
+local dragInput
 
-header.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+track(header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
         dragging = true
         dragStart = input.Position
         startPosition = main.Position
-    end
-end)
 
-UserInputService.InputChanged:Connect(function(input)
-    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        dragInput = input
+    end
+end))
+
+track(UserInputService.InputChanged:Connect(function(input)
+    if dragging and (
+        input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch
+    ) then
         local delta = input.Position - dragStart
+
         main.Position = UDim2.new(
             startPosition.X.Scale,
             startPosition.X.Offset + delta.X,
@@ -138,40 +174,49 @@ UserInputService.InputChanged:Connect(function(input)
             startPosition.Y.Offset + delta.Y
         )
     end
-end)
+end))
 
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+track(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
         dragging = false
     end
-end)
+end))
 
-local minimized = false
+-- ============================================================
+-- SCROLLING CONTENT
+-- ============================================================
 
-minimize.MouseButton1Click:Connect(function()
-    minimized = not minimized
-
-    tween(main, {
-        Size = minimized
-            and UDim2.fromOffset(390, 65)
-            or UDim2.fromOffset(390, 430)
-    }, 0.25)
-
-    minimize.Text = minimized and "+" or "—"
-end)
-
--- CONTENT
-
-local content = create("Frame", {
-    Position = UDim2.fromOffset(15, 80),
-    Size = UDim2.new(1, -30, 1, -95),
-    BackgroundTransparency = 1
+local content = create("ScrollingFrame", {
+    Name = "Content",
+    Position = UDim2.fromOffset(12, 76),
+    Size = UDim2.new(1, -24, 1, -86),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = Color3.fromRGB(0, 200, 255),
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+    Active = true,
+    Visible = true,
+    ZIndex = 2
 }, main)
 
 local layout = create("UIListLayout", {
     Padding = UDim.new(0, 10),
     SortOrder = Enum.SortOrder.LayoutOrder
 }, content)
+
+create("UIPadding", {
+    PaddingBottom = UDim.new(0, 12),
+    PaddingRight = UDim.new(0, 5)
+}, content)
+
+-- ============================================================
+-- UI HELPERS
+-- ============================================================
 
 local function section(text)
     return create("TextLabel", {
@@ -187,22 +232,54 @@ end
 
 local function createCard(height)
     local card = create("Frame", {
-        Size = UDim2.new(1, 0, 0, height),
+        Size = UDim2.new(1, -3, 0, height),
         BackgroundColor3 = COLORS.Panel,
         BorderSizePixel = 0
     }, content)
 
     corner(card, 10)
+
     return card
 end
 
--- STATISTICS
+local function createButton(parent, text, position, size)
+    local btn = create("TextButton", {
+        Position = position,
+        Size = size,
+        BackgroundColor3 = COLORS.Element,
+        Text = text,
+        TextColor3 = COLORS.White,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+        AutoButtonColor = false
+    }, parent)
+
+    corner(btn, 8)
+
+    track(btn.MouseEnter:Connect(function()
+        tween(btn, {
+            BackgroundColor3 = Color3.fromRGB(45, 60, 85)
+        }, 0.15)
+    end))
+
+    track(btn.MouseLeave:Connect(function()
+        tween(btn, {
+            BackgroundColor3 = COLORS.Element
+        }, 0.15)
+    end))
+
+    return btn
+end
+
+-- ============================================================
+-- OVERVIEW
+-- ============================================================
 
 section("OVERVIEW")
 
 local stats = createCard(78)
 
-local countLabel = create("TextLabel", {
+create("TextLabel", {
     Position = UDim2.fromOffset(14, 10),
     Size = UDim2.fromOffset(155, 22),
     BackgroundTransparency = 1,
@@ -218,7 +295,7 @@ local countValue = create("TextLabel", {
     Size = UDim2.fromOffset(150, 32),
     BackgroundTransparency = 1,
     Text = "0",
-    TextColor3 = COLORS.Accent,
+    TextColor3 = COLORS.White,
     TextSize = 25,
     Font = Enum.Font.GothamBold,
     TextXAlignment = Enum.TextXAlignment.Left
@@ -234,14 +311,16 @@ local statusValue = create("TextLabel", {
     Font = Enum.Font.GothamBold
 }, stats)
 
+-- ============================================================
 -- SETTINGS
+-- ============================================================
 
 section("SETTINGS")
 
-local settings = createCard(105)
+local settings = createCard(110)
 
 local speedLabel = create("TextLabel", {
-    Position = UDim2.fromOffset(14, 12),
+    Position = UDim2.fromOffset(14, 10),
     Size = UDim2.new(1, -28, 0, 22),
     BackgroundTransparency = 1,
     Text = "Interface speed: 60",
@@ -264,56 +343,171 @@ local speedBox = create("TextBox", {
 
 corner(speedBox, 7)
 
-speedBox.FocusLost:Connect(function()
+track(speedBox.FocusLost:Connect(function()
     local value = tonumber(speedBox.Text)
 
-    if not value then
-        speedBox.Text = "60"
-        value = 60
-    end
+    if not value then value = 60 end
 
     value = math.clamp(math.floor(value), 1, 100)
+
     speedBox.Text = tostring(value)
     speedLabel.Text = "Interface speed: " .. value
-end)
+end))
 
--- BUTTONS
+-- ============================================================
+-- CONTROL
+-- ============================================================
 
 section("CONTROL")
 
-local button = create("TextButton", {
-    Size = UDim2.new(1, 0, 0, 42),
-    BackgroundColor3 = COLORS.Accent,
+local demoButton = create("TextButton", {
+    Size = UDim2.new(1, -3, 0, 42),
+    BackgroundColor3 = Color3.fromRGB(0, 170, 230),
     Text = "ACTIVATE DEMO",
-    TextColor3 = COLORS.Background,
+    TextColor3 = COLORS.White,
     TextSize = 13,
     Font = Enum.Font.GothamBold,
     AutoButtonColor = false
 }, content)
 
-corner(button, 9)
+corner(demoButton, 9)
 
 local active = false
 
-button.MouseButton1Click:Connect(function()
+track(demoButton.MouseButton1Click:Connect(function()
     active = not active
 
-    button.Text = active and "DEACTIVATE DEMO" or "ACTIVATE DEMO"
-    button.BackgroundColor3 = active and COLORS.Red or COLORS.Accent
+    demoButton.Text = active and "DEACTIVATE DEMO" or "ACTIVATE DEMO"
 
     statusValue.Text = active and "ACTIVE" or "READY"
-    statusValue.TextColor3 = active and COLORS.Green or COLORS.Green
-end)
+    statusValue.TextColor3 = active and COLORS.Green or COLORS.Gray
+end))
 
+-- ============================================================
+-- EXTRA SETTINGS
+-- ============================================================
+
+section("EXTRA")
+
+local extra = createCard(85)
+
+local rgbLabel = create("TextLabel", {
+    Position = UDim2.fromOffset(14, 8),
+    Size = UDim2.fromOffset(180, 25),
+    BackgroundTransparency = 1,
+    Text = "RGB COLOR ANIMATION",
+    TextColor3 = COLORS.White,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, extra)
+
+local rgbButton = createButton(
+    extra,
+    "RGB: ON",
+    UDim2.new(1, -105, 0, 32),
+    UDim2.fromOffset(90, 35)
+)
+
+local rgbEnabled = true
+
+track(rgbButton.MouseButton1Click:Connect(function()
+    rgbEnabled = not rgbEnabled
+    rgbButton.Text = rgbEnabled and "RGB: ON" or "RGB: OFF"
+end))
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(14, 39),
+    Size = UDim2.new(1, -28, 0, 25),
+    BackgroundTransparency = 1,
+    Text = "Smooth animated rainbow theme",
+    TextColor3 = COLORS.Gray,
+    TextSize = 10,
+    Font = Enum.Font.Gotham
+}, extra)
+
+-- ============================================================
 -- FOOTER
+-- ============================================================
 
 local footer = create("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 18),
+    Size = UDim2.new(1, -3, 0, 25),
     BackgroundTransparency = 1,
-    Text = "XENO HUB  •  UI EDITION",
+    Text = "XENO HUB  •  RGB EDITION",
     TextColor3 = COLORS.Gray,
     TextSize = 10,
     Font = Enum.Font.GothamMedium
 }, content)
 
-print("[XENO HUB] Interface loaded successfully")
+-- ============================================================
+-- PROPER MINIMIZE
+-- ============================================================
+
+local minimized = false
+local expandedSize = UDim2.fromOffset(390, 430)
+local collapsedSize = UDim2.fromOffset(390, 65)
+
+track(minimize.MouseButton1Click:Connect(function()
+    minimized = not minimized
+
+    if minimized then
+        -- Hide ALL content, not only its background.
+        content.Visible = false
+        minimize.Text = "+"
+        tween(main, {Size = collapsedSize}, 0.25)
+    else
+        tween(main, {Size = expandedSize}, 0.25)
+
+        task.delay(0.26, function()
+            if gui.Parent and not minimized then
+                content.Visible = true
+            end
+        end)
+
+        minimize.Text = "−"
+    end
+end))
+
+-- ============================================================
+-- RGB ANIMATION
+-- ============================================================
+
+local hue = 0
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not gui.Parent then return end
+
+    hue = (hue + dt * 0.16) % 1
+
+    if rgbEnabled then
+        local color = Color3.fromHSV(hue, 0.85, 1)
+
+        mainStroke.Color = color
+        title.TextColor3 = color
+        demoButton.BackgroundColor3 = color
+        rgbButton.TextColor3 = color
+        content.ScrollBarImageColor3 = color
+    else
+        mainStroke.Color = COLORS.Gray
+        title.TextColor3 = COLORS.White
+        demoButton.BackgroundColor3 = COLORS.Element
+        rgbButton.TextColor3 = COLORS.White
+        content.ScrollBarImageColor3 = COLORS.Gray
+    end
+end))
+
+-- ============================================================
+-- CLEANUP
+-- ============================================================
+
+track(gui.Destroying:Connect(function()
+    for _, connection in ipairs(connections) do
+        if connection.Connected then
+            connection:Disconnect()
+        end
+    end
+
+    table.clear(connections)
+end))
+
+print("[XENO HUB] RGB EDITION loaded successfully")
