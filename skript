@@ -1,7 +1,6 @@
 -- ============================================================
--- XenoCoinFarm v2 — переписано с нуля
--- Телепорт к монете, ожидание серверного сбора
--- Ноклип, меню, режимы, проверка лобби по роли
+-- XenoCoinFarm v3 — стабильная версия
+-- Один поток, одно состояние, физическое движение
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -10,25 +9,26 @@ local Workspace = game:GetService("Workspace")
 
 local LP = Players.LocalPlayer
 
--- ========== НАСТРОЙКИ ==========
-local CFG = {
-	Speed = 60,              -- скорость полёта (1..100)
-	OffsetY = 2.0,           -- смещение вниз для режима "под картой"
-	ArriveDist = 5,          -- расстояние, при котором считаем "долетели"
-	RespawnTime = 8,         -- через сколько монета вернётся
-	Mode = "Normal",         -- "Normal" или "UnderMap"
+-- ============================================================
+-- СОСТОЯНИЕ
+-- ============================================================
+local State = {
+	Speed = 60,
+	OffsetY = 2.0,
+	ArriveDist = 5,
+	Mode = "Normal",        -- "Normal" | "UnderMap"
 	Noclip = true,
 	Farm = true,
 	Enabled = true,
+	Collected = 0,
+	IsLobby = true,
+	Role = nil,
+	Busy = false,
 }
 
--- ========== СОСТОЯНИЕ ==========
-local coinsCollected = 0
-local isLobby = true
-local busy = false
-local currentCoin = nil
-
--- ========== УТИЛИТЫ ==========
+-- ============================================================
+-- УТИЛИТЫ
+-- ============================================================
 local function log(...)
 	print("[CoinFarm]", ...)
 end
@@ -43,24 +43,29 @@ local function getGuiParent()
 	return LP:WaitForChild("PlayerGui")
 end
 
--- ========== ОПРЕДЕЛЕНИЕ РОЛИ ==========
-local function getRole()
-	-- 1. Инструменты
+-- ============================================================
+-- РОЛЬ И ЛОББИ
+-- ============================================================
+local function hasTool(container, keyword)
+	if not container then return false end
+	for _, v in ipairs(container:GetChildren()) do
+		if v:IsA("Tool") and v.Name:lower():find(keyword) then return true end
+	end
+	return false
+end
+
+local function detectRole()
 	local char = LP.Character
 	local backpack = LP:FindFirstChildOfClass("Backpack")
 
-	local function hasTool(container, keyword)
-		if not container then return false end
-		for _, v in ipairs(container:GetChildren()) do
-			if v:IsA("Tool") and v.Name:lower():find(keyword) then return true end
-		end
-		return false
+	if hasTool(char, "knife") or hasTool(backpack, "knife") then
+		return "Murderer"
+	end
+	if hasTool(char, "gun") or hasTool(backpack, "gun") or hasTool(backpack, "sheriff") then
+		return "Sheriff"
 	end
 
-	if hasTool(char, "knife") or hasTool(backpack, "knife") then return "Murderer" end
-	if hasTool(char, "gun") or hasTool(backpack, "gun") or hasTool(backpack, "sheriff") then return "Sheriff" end
-
-	-- 2. GUI роли
+	-- GUI роли
 	local ok, role = pcall(function()
 		local pgui = LP:FindFirstChild("PlayerGui")
 		local cp = pgui and pgui:FindFirstChild("CrossPlatform")
@@ -74,7 +79,7 @@ local function getRole()
 	end)
 	if ok and role then return role end
 
-	-- 3. Жив → Innocent
+	-- Жив → Innocent
 	if char then
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum and hum.Health > 0 then return "Innocent" end
@@ -88,20 +93,13 @@ local function checkLobby()
 	if not char then return true end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return true end
-	if not getRole() then return true end
+	if not State.Role then return true end
 	return false
 end
 
-task.spawn(function()
-	while true do
-		task.wait(0.25)
-		if CFG.Enabled then
-			isLobby = checkLobby()
-		end
-	end
-end)
-
--- ========== ПОИСК МОНЕТ ==========
+-- ============================================================
+-- ПОИСК МОНЕТ
+-- ============================================================
 local function isCoin(obj)
 	if not obj:IsA("BasePart") then return false end
 	local n = obj.Name
@@ -126,7 +124,9 @@ local function findNearestCoin(pos)
 	return best
 end
 
--- ========== ДВИЖЕНИЕ ==========
+-- ============================================================
+-- ДВИЖЕНИЕ
+-- ============================================================
 local function moveTo(targetPos, offsetY, onBack)
 	local char = LP.Character
 	if not char then return false end
@@ -136,7 +136,6 @@ local function moveTo(targetPos, offsetY, onBack)
 
 	hum.PlatformStand = true
 
-	-- BodyVelocity для физического движения
 	local bv = Instance.new("BodyVelocity")
 	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
 	bv.Velocity = Vector3.new(0, 0, 0)
@@ -148,7 +147,7 @@ local function moveTo(targetPos, offsetY, onBack)
 
 	local conn
 	conn = RunService.Heartbeat:Connect(function(dt)
-		if not CFG.Enabled then
+		if not State.Enabled then
 			conn:Disconnect()
 			return
 		end
@@ -161,14 +160,14 @@ local function moveTo(targetPos, offsetY, onBack)
 		local dir = goal - cur
 		local dist = dir.Magnitude
 
-		if dist <= CFG.ArriveDist then
+		if dist <= State.ArriveDist then
 			arrived = true
 			bv.Velocity = Vector3.new(0, 0, 0)
 			conn:Disconnect()
 			return
 		end
 
-		bv.Velocity = dir.Unit * CFG.Speed
+		bv.Velocity = dir.Unit * State.Speed
 
 		if onBack then
 			root.CFrame = CFrame.new(cur) * CFrame.Angles(math.rad(-90), 0, 0)
@@ -185,14 +184,15 @@ local function moveTo(targetPos, offsetY, onBack)
 	return arrived
 end
 
--- ========== СБОР ==========
+-- ============================================================
+-- СБОР
+-- ============================================================
 local function tryCollect(coin)
 	local char = LP.Character
 	if not char or not coin or not coin.Parent then return false end
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not root then return false end
 
-	-- Пытаемся коснуться
 	if firetouchinterest then
 		pcall(function()
 			firetouchinterest(root, coin, 0)
@@ -205,68 +205,71 @@ local function tryCollect(coin)
 		end)
 	end
 
-	-- Ждём реакции сервера
 	task.wait(0.15)
 
-	-- Монета исчезла или стала прозрачной → собрана
 	if not coin.Parent then return true end
 	if coin.Transparency >= 1 then return true end
-
 	return false
 end
 
--- ========== АВТО-ФАРМ ==========
-local function farmLoop()
-	while CFG.Enabled and LP.Parent do
-		if not CFG.Farm or isLobby or busy then
-			task.wait(0.3)
+-- ============================================================
+-- ОСНОВНОЙ ЦИКЛ
+-- ============================================================
+local function mainLoop()
+	while State.Enabled and LP.Parent do
+		-- Обновляем роль и лобби
+		State.Role = detectRole()
+		State.IsLobby = checkLobby()
+
+		if not State.Farm or State.IsLobby or State.Busy then
+			task.wait(0.25)
 			continue
 		end
 
 		local char = LP.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		if not root then
-			task.wait(0.3)
+			task.wait(0.25)
 			continue
 		end
 
 		local coin = findNearestCoin(root.Position)
 		if not coin then
-			task.wait(0.4)
+			task.wait(0.3)
 			continue
 		end
 
-		busy = true
-		currentCoin = coin
+		State.Busy = true
 		coin:SetAttribute("CFBusy", true)
 
-		local offsetY = (CFG.Mode == "UnderMap") and CFG.OffsetY or 0
-		local onBack = (CFG.Mode == "UnderMap")
+		local offsetY = (State.Mode == "UnderMap") and State.OffsetY or 0
+		local onBack = (State.Mode == "UnderMap")
 
 		local ok = moveTo(coin.Position, offsetY, onBack)
 		if ok and coin.Parent then
 			local collected = tryCollect(coin)
 			if collected then
-				coinsCollected = coinsCollected + 1
-				log("Собрано:", coinsCollected)
+				State.Collected = State.Collected + 1
+				log("Собрано:", State.Collected)
 			else
-				log("Не собралось, пропуск")
+				log("Не собралось")
 			end
 		end
 
 		coin:SetAttribute("CFBusy", false)
-		currentCoin = nil
-		busy = false
+		State.Busy = false
 		task.wait(0.1)
 	end
 end
 
--- ========== НОКЛИП ==========
+-- ============================================================
+-- НОКЛИП
+-- ============================================================
 RunService.Stepped:Connect(function()
-	if not CFG.Enabled then return end
+	if not State.Enabled then return end
 	local char = LP.Character
 	if not char then return end
-	if CFG.Noclip or (CFG.Farm and not isLobby) then
+	if State.Noclip or (State.Farm and not State.IsLobby) then
 		for _, p in ipairs(char:GetDescendants()) do
 			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
 				p.CanCollide = false
@@ -275,7 +278,9 @@ RunService.Stepped:Connect(function()
 	end
 end)
 
--- ========== МЕНЮ ==========
+-- ============================================================
+-- МЕНЮ
+-- ============================================================
 local function buildMenu()
 	local parent = getGuiParent()
 	local old = parent:FindFirstChild("CoinFarmMenu")
@@ -296,13 +301,13 @@ local function buildMenu()
 	openBtn.Parent = gui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 280, 0, 380)
+	panel.Size = UDim2.new(0, 280, 0, 390)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 	panel.Visible = false
 	panel.Parent = gui
 
-	local function label(text, y)
+	local function makeLabel(text, y)
 		local l = Instance.new("TextLabel")
 		l.Size = UDim2.new(1, -20, 0, 24)
 		l.Position = UDim2.new(0, 10, 0, y)
@@ -314,7 +319,7 @@ local function buildMenu()
 		return l
 	end
 
-	local function button(text, y, color, cb)
+	local function makeButton(text, y, color, cb)
 		local b = Instance.new("TextButton")
 		b.Size = UDim2.new(1, -20, 0, 28)
 		b.Position = UDim2.new(0, 10, 0, y)
@@ -338,56 +343,52 @@ local function buildMenu()
 	local speedBox = Instance.new("TextBox")
 	speedBox.Size = UDim2.new(1, -20, 0, 28)
 	speedBox.Position = UDim2.new(0, 10, 0, 32)
-	speedBox.Text = tostring(CFG.Speed)
+	speedBox.Text = tostring(State.Speed)
 	speedBox.TextScaled = true
 	speedBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
 	speedBox.TextColor3 = Color3.new(1, 1, 1)
 	speedBox.Parent = panel
 
-	local applySpeed = button("Применить скорость", 64, Color3.fromRGB(0, 120, 200), function()
+	local function applySpeed()
 		local n = tonumber(speedBox.Text)
-		if n then CFG.Speed = math.clamp(math.floor(n), 1, 100) end
-		speedBox.Text = tostring(CFG.Speed)
-	end)
-	speedBox.FocusLost:Connect(function()
-		local n = tonumber(speedBox.Text)
-		if n then CFG.Speed = math.clamp(math.floor(n), 1, 100) end
-		speedBox.Text = tostring(CFG.Speed)
-	end)
+		if n then State.Speed = math.clamp(math.floor(n), 1, 100) end
+		speedBox.Text = tostring(State.Speed)
+	end
+	speedBox.FocusLost:Connect(applySpeed)
+	makeButton("Применить скорость", 64, Color3.fromRGB(0, 120, 200), applySpeed)
 
 	local farmBtn
-	farmBtn = button("Фарм: ВКЛ", 98, Color3.fromRGB(200, 60, 60), function()
-		CFG.Farm = not CFG.Farm
-		farmBtn.Text = "Фарм: " .. (CFG.Farm and "ВКЛ" or "ВЫКЛ")
-		farmBtn.BackgroundColor3 = CFG.Farm and Color3.fromRGB(200, 60, 60) or Color3.fromRGB(60, 180, 60)
-		if CFG.Farm then farmLoop() end
+	farmBtn = makeButton("Фарм: ВКЛ", 98, Color3.fromRGB(200, 60, 60), function()
+		State.Farm = not State.Farm
+		farmBtn.Text = "Фарм: " .. (State.Farm and "ВКЛ" or "ВЫКЛ")
+		farmBtn.BackgroundColor3 = State.Farm and Color3.fromRGB(200, 60, 60) or Color3.fromRGB(60, 180, 60)
 	end)
 
 	local modeBtn
-	modeBtn = button("Режим: Обычный", 132, Color3.fromRGB(60, 60, 180), function()
-		if CFG.Mode == "Normal" then
-			CFG.Mode = "UnderMap"
+	modeBtn = makeButton("Режим: Обычный", 132, Color3.fromRGB(60, 60, 180), function()
+		if State.Mode == "Normal" then
+			State.Mode = "UnderMap"
 			modeBtn.Text = "Режим: Под картой (не доработан)"
 			modeBtn.BackgroundColor3 = Color3.fromRGB(180, 120, 40)
 		else
-			CFG.Mode = "Normal"
+			State.Mode = "Normal"
 			modeBtn.Text = "Режим: Обычный"
 			modeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 180)
 		end
 	end)
 
 	local noclipBtn
-	noclipBtn = button("Noclip: ВКЛ", 166, Color3.fromRGB(60, 180, 60), function()
-		CFG.Noclip = not CFG.Noclip
-		noclipBtn.Text = "Noclip: " .. (CFG.Noclip and "ВКЛ" or "ВЫКЛ")
-		noclipBtn.BackgroundColor3 = CFG.Noclip and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(200, 60, 60)
+	noclipBtn = makeButton("Noclip: ВКЛ", 166, Color3.fromRGB(60, 180, 60), function()
+		State.Noclip = not State.Noclip
+		noclipBtn.Text = "Noclip: " .. (State.Noclip and "ВКЛ" or "ВЫКЛ")
+		noclipBtn.BackgroundColor3 = State.Noclip and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(200, 60, 60)
 	end)
 
-	local offsetLabel = label("Смещение вниз: " .. CFG.OffsetY, 200)
+	local offsetLabel = makeLabel("Смещение вниз: " .. State.OffsetY, 200)
 	local offsetBox = Instance.new("TextBox")
 	offsetBox.Size = UDim2.new(1, -20, 0, 26)
 	offsetBox.Position = UDim2.new(0, 10, 0, 226)
-	offsetBox.Text = tostring(CFG.OffsetY)
+	offsetBox.Text = tostring(State.OffsetY)
 	offsetBox.TextScaled = true
 	offsetBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
 	offsetBox.TextColor3 = Color3.new(1, 1, 1)
@@ -395,21 +396,20 @@ local function buildMenu()
 	offsetBox.FocusLost:Connect(function()
 		local n = tonumber(offsetBox.Text)
 		if n then
-			CFG.OffsetY = math.clamp(n, 0.5, 20)
-			offsetLabel.Text = "Смещение вниз: " .. CFG.OffsetY
+			State.OffsetY = math.clamp(n, 0.5, 20)
+			offsetLabel.Text = "Смещение вниз: " .. State.OffsetY
 		end
-		offsetBox.Text = tostring(CFG.OffsetY)
+		offsetBox.Text = tostring(State.OffsetY)
 	end)
 
-	local counter = label("Собрано: 0", 256)
-	local status = label("Статус: ...", 282)
-	local roleLbl = label("Роль: ...", 308)
+	local counter = makeLabel("Собрано: 0", 256)
+	local status = makeLabel("Статус: ...", 282)
+	local roleLbl = makeLabel("Роль: ...", 308)
 
-	local offBtn = button("ВЫКЛЮЧИТЬ СКРИПТ", 338, Color3.fromRGB(180, 40, 40), function()
-		CFG.Enabled = false
-		CFG.Farm = false
-		CFG.Noclip = false
-		CFG.Farm = false
+	local offBtn = makeButton("ВЫКЛЮЧИТЬ СКРИПТ", 338, Color3.fromRGB(180, 40, 40), function()
+		State.Enabled = false
+		State.Farm = false
+		State.Noclip = false
 
 		local char = LP.Character
 		if char then
@@ -433,12 +433,13 @@ local function buildMenu()
 		panel.Visible = not panel.Visible
 	end)
 
+	-- Обновление UI в отдельном потоке (только чтение состояния)
 	task.spawn(function()
 		while gui.Parent do
-			counter.Text = "Собрано: " .. coinsCollected
-			if CFG.Enabled then
-				status.Text = isLobby and "Статус: Лобби" or "Статус: Раунд"
-				roleLbl.Text = "Роль: " .. (getRole() or "нет")
+			counter.Text = "Собрано: " .. State.Collected
+			if State.Enabled then
+				status.Text = State.IsLobby and "Статус: Лобби" or "Статус: Раунд"
+				roleLbl.Text = "Роль: " .. (State.Role or "нет")
 			else
 				status.Text = "Статус: ВЫКЛ"
 				roleLbl.Text = "Роль: —"
@@ -448,8 +449,8 @@ local function buildMenu()
 	end)
 end
 
--- ========== СТАРТ ==========
-pcall(function()
-	buildMenu()
-	farmLoop()
-end)
+-- ============================================================
+-- ЗАПУСК
+-- ============================================================
+buildMenu()
+task.spawn(mainLoop)
