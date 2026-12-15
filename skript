@@ -2,6 +2,7 @@
 -- AutoCoinFarm для Xeno — всё в одном скрипте
 -- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
 -- Персонаж лежит на спине, пролетает под монетой
+-- Система лобби и ноклип взяты из ExsutClub V85
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -17,76 +18,106 @@ local DEFAULT_SPEED = 60
 local currentSpeed = DEFAULT_SPEED
 local coinsCollected = 0
 local autoFarmEnabled = true
-
--- Смещение вниз: насколько ниже монеты лететь
--- Подберите под размер хитбокса персонажа (обычно 1.5–2.5)
 local UNDER_COIN_OFFSET = 2.0
+local noclipEnabled = true
 
 -- ========== ОТЛАДКА ==========
 local function log(...)
 	print("[XenoCoinFarm]", ...)
 end
 
--- ========== ОПРЕДЕЛЕНИЕ ЛОББИ / РАУНД ==========
+-- ============================================================
+-- УСИЛЕННАЯ ПРОВЕРКА ЛОББИ (из ExsutClub V85)
+-- ============================================================
+local isInLobbyCache = true
+
 local function isInLobby()
-	if LocalPlayer.Neutral == true then
-		return true
-	end
-	local state = LocalPlayer:GetAttribute("PlayerState")
-	if state == "InLobby" or state == "Lobby" then
-		return true
-	end
-	local team = LocalPlayer.Team
-	if team then
-		local n = team.Name:lower()
-		if n:find("lobby") or n:find("spectator") then
-			return true
+	local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+	if not pgui then return true end
+
+	-- 1. Поиск текста в UI
+	for _, v in ipairs(pgui:GetDescendants()) do
+		if v:IsA("TextLabel") and v.Visible then
+			local txt = v.Text:lower()
+			if txt:find("waiting for your turn") or txt:find("игра начинается") or txt:find("ожидание") then
+				return true
+			end
 		end
 	end
+
+	-- 2. MainGUI.Game / MainGUI.Lobby
+	local mainGui = pgui:FindFirstChild("MainGUI")
+	if mainGui then
+		local gameGui = mainGui:FindFirstChild("Game")
+		if gameGui and gameGui:IsA("GuiObject") and gameGui.Visible then return false end
+		local lobbyGui = mainGui:FindFirstChild("Lobby")
+		if lobbyGui and lobbyGui:IsA("GuiObject") and lobbyGui.Visible then return true end
+	end
+
+	-- 3. Подсчёт монет
+	local coinCount = 0
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if (obj.Name == "Coin_Server" or obj.Name == "MainCoin") and obj:IsA("BasePart") then
+			coinCount = coinCount + 1
+			if coinCount > 5 then break end
+		end
+	end
+	if coinCount <= 5 then return true end
+
+	-- 4. Высота HRP
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp.Position.Y > 500 then return true end
+
+	-- 5. Наличие объектов карты
+	local hasMapObjects = false
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj.Name == "Map" or obj.Name == "GameMap" or obj.Name == "Arena" then
+			hasMapObjects = true; break
+		end
+	end
+	if not hasMapObjects and coinCount <= 5 then return true end
+
 	return false
 end
+
+task.spawn(function()
+	while true do
+		task.wait(0.2)
+		isInLobbyCache = isInLobby()
+	end
+end)
 
 -- ========== ПОЛУЧЕНИЕ GUI-КОНТЕЙНЕРА ==========
 local function getGuiParent()
 	if gethui then
 		local ok, hui = pcall(gethui)
-		if ok and hui then
-			return hui
-		end
+		if ok and hui then return hui end
 	end
 	local ok, coreGui = pcall(function()
 		return game:GetService("CoreGui")
 	end)
-	if ok and coreGui then
-		return coreGui
-	end
+	if ok and coreGui then return coreGui end
 	return LocalPlayer:WaitForChild("PlayerGui")
 end
 
 -- ========== ПОИСК МОНЕТ ==========
+-- Ищем Coin_Server и MainCoin (как в ExsutClub), плюс общий Coin
 local function isCoinCandidate(obj)
 	if not obj:IsA("BasePart") then return false end
-	local name = obj.Name:lower()
-	if name == "coin" or name:find("coin") then return true end
+	local name = obj.Name
+	if name == "Coin_Server" or name == "MainCoin" then return true end
+	local lower = name:lower()
+	if lower == "coin" or lower:find("coin") then return true end
 	if obj:GetAttribute("Coin") then return true end
 	return false
 end
 
 local function getAvailableCoins()
 	local list = {}
-	local folder = Workspace:FindFirstChild("Coins")
-
-	if folder then
-		for _, obj in folder:GetDescendants() do
-			if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
-				table.insert(list, obj)
-			end
-		end
-	else
-		for _, obj in Workspace:GetDescendants() do
-			if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
-				table.insert(list, obj)
-			end
+	for _, obj in workspace:GetDescendants() do
+		if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
+			table.insert(list, obj)
 		end
 	end
 	return list
@@ -103,54 +134,8 @@ local function findNearestCoin(position)
 	return nearest
 end
 
--- ========== ПОСТОЯННЫЙ НОКЛИП ==========
-local noclipConnection = nil
-
-local function enableNoClip(character)
-	for _, part in character:GetDescendants() do
-		if part:IsA("BasePart") then
-			part.CanCollide = false
-		end
-	end
-
-	if noclipConnection then
-		noclipConnection:Disconnect()
-	end
-
-	noclipConnection = RunService.Stepped:Connect(function()
-		local char = LocalPlayer.Character
-		if not char then return end
-		for _, part in char:GetDescendants() do
-			if part:IsA("BasePart") and part.CanCollide then
-				part.CanCollide = false
-			end
-		end
-	end)
-end
-
-local function disableNoClip(character)
-	if noclipConnection then
-		noclipConnection:Disconnect()
-		noclipConnection = nil
-	end
-
-	if character then
-		for _, part in character:GetDescendants() do
-			if part:IsA("BasePart") then
-				if part.Name == "HumanoidRootPart" then
-					part.CanCollide = false
-				else
-					part.CanCollide = true
-				end
-			end
-		end
-	end
-end
-
 -- ========== ПОВОРОТ НА СПИНУ ==========
 local function layOnBack(root)
-	-- Поворачиваем на -90° вокруг X: персонаж лежит на спине, лицом вверх
-	-- Сохраняем текущую позицию, меняем только ориентацию
 	local pos = root.Position
 	root.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-90), 0, 0)
 end
@@ -165,8 +150,7 @@ local function flyToCoin(coin)
 
 	humanoid.PlatformStand = true
 	root.Anchored = false
-	enableNoClip(character)
-	layOnBack(root)  -- кладём на спину
+	layOnBack(root)
 
 	local connection
 	local arrived = false
@@ -178,7 +162,6 @@ local function flyToCoin(coin)
 			return
 		end
 
-		-- Цель — под монетой, смещение вниз
 		local targetPos = coin.Position - Vector3.new(0, UNDER_COIN_OFFSET, 0)
 		local currentPos = root.Position
 		local direction = targetPos - currentPos
@@ -192,8 +175,6 @@ local function flyToCoin(coin)
 
 		local step = math.min(currentSpeed * dt, distance)
 		local newPos = currentPos + direction.Unit * step
-
-		-- Сохраняем поворот на спину при каждом шаге
 		root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
 	end)
 
@@ -205,7 +186,6 @@ local function flyToCoin(coin)
 		connection:Disconnect()
 	end
 
-	disableNoClip(character)
 	humanoid.PlatformStand = false
 	return arrived
 end
@@ -215,8 +195,8 @@ local function startAutoFarm()
 	task.spawn(function()
 		log("Авто-фарм запущен")
 		while autoFarmEnabled and LocalPlayer.Parent do
-			if isInLobby() then
-				task.wait(1)
+			if isInLobbyCache then
+				task.wait(0.5)
 				continue
 			end
 
@@ -262,6 +242,18 @@ local function startAutoFarm()
 	end)
 end
 
+-- ============================================================
+-- НОКЛИП (из ExsutClub V85)
+-- ============================================================
+RunService.Stepped:Connect(function()
+	if not LocalPlayer.Character then return end
+	if noclipEnabled or (autoFarmEnabled and not isInLobbyCache) then
+		for _, p in ipairs(LocalPlayer.Character:GetDescendants()) do
+			if p:IsA("BasePart") then p.CanCollide = false end
+		end
+	end
+end)
+
 -- ========== МЕНЮ ==========
 local function createMenu()
 	local parent = getGuiParent()
@@ -285,7 +277,7 @@ local function createMenu()
 	toggleButton.Parent = screenGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 270, 0, 290)
+	panel.Size = UDim2.new(0, 280, 0, 340)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	panel.Visible = false
@@ -371,6 +363,15 @@ local function createMenu()
 	stateLabel.TextColor3 = Color3.fromRGB(150, 200, 255)
 	stateLabel.Parent = panel
 
+	local noclipButton = Instance.new("TextButton")
+	noclipButton.Size = UDim2.new(1, -20, 0, 30)
+	noclipButton.Position = UDim2.new(0, 10, 0, 285)
+	noclipButton.Text = "Noclip: ВКЛ"
+	noclipButton.TextScaled = true
+	noclipButton.BackgroundColor3 = Color3.fromRGB(60, 180, 60)
+	noclipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+	noclipButton.Parent = panel
+
 	local function applySpeed()
 		local num = tonumber(slider.Text)
 		if not num then
@@ -399,7 +400,6 @@ local function createMenu()
 
 	applyButton.MouseButton1Click:Connect(applySpeed)
 	slider.FocusLost:Connect(applySpeed)
-
 	offsetBox.FocusLost:Connect(applyOffset)
 
 	toggleFarmButton.MouseButton1Click:Connect(function()
@@ -413,6 +413,14 @@ local function createMenu()
 		end
 	end)
 
+	noclipButton.MouseButton1Click:Connect(function()
+		noclipEnabled = not noclipEnabled
+		noclipButton.Text = noclipEnabled and "Noclip: ВКЛ" or "Noclip: ВЫКЛ"
+		noclipButton.BackgroundColor3 = noclipEnabled
+			and Color3.fromRGB(60, 180, 60)
+			or Color3.fromRGB(200, 60, 60)
+	end)
+
 	toggleButton.MouseButton1Click:Connect(function()
 		panel.Visible = not panel.Visible
 	end)
@@ -420,7 +428,7 @@ local function createMenu()
 	task.spawn(function()
 		while screenGui.Parent do
 			counterLabel.Text = "Собрано: " .. coinsCollected
-			stateLabel.Text = isInLobby() and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
+			stateLabel.Text = isInLobbyCache and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
 			task.wait(0.3)
 		end
 	end)
