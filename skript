@@ -1,7 +1,8 @@
 -- ============================================================
--- XenoCoinFarm v3.1 — стабильная версия
+-- XenoCoinFarm v3.2 — стабильная версия
 -- Один поток, одно состояние, физическое движение
 -- Кэш монет, кэш Backpack, защита Busy
+-- Ноклип на всех частях включая HumanoidRootPart
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -309,17 +310,19 @@ local function mainLoop()
 end
 
 -- ============================================================
--- НОКЛИП
+-- НОКЛИП (правильный — все части включая HumanoidRootPart)
 -- ============================================================
 RunService.Stepped:Connect(function()
 	if not State.Enabled then return end
 	local char = LP.Character
 	if not char then return end
-	if State.Noclip or (State.Farm and not State.IsLobby) then
-		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
-				p.CanCollide = false
-			end
+
+	local shouldNoclip = State.Noclip or (State.Farm and not State.IsLobby)
+	if not shouldNoclip then return end
+
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			p.CanCollide = false
 		end
 	end
 end)
