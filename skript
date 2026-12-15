@@ -1,0 +1,169 @@
+local Workspace = game:GetService("Workspace")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local coinsFolder = Workspace:WaitForChild("Coins")
+
+-- 飞向金币的速度（studs/秒）
+local FLY_SPEED = 60
+-- 到达判定距离
+local ARRIVE_DISTANCE = 4
+-- 收集后金币恢复时间
+local RESPAWN_TIME = 8
+
+-- 给玩家创建 leaderstats
+Players.PlayerAdded:Connect(function(player)
+	local leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+	leaderstats.Parent = player
+
+	local coinsValue = Instance.new("IntValue")
+	coinsValue.Name = "Coins"
+	coinsValue.Value = 0
+	coinsValue.Parent = leaderstats
+end)
+
+-- 获取当前所有可用金币
+local function getAvailableCoins()
+	local list = {}
+	for _, coin in coinsFolder:GetChildren() do
+		if coin:IsA("BasePart") and coin:GetAttribute("Available") ~= false then
+			table.insert(list, coin)
+		end
+	end
+	return list
+end
+
+-- 找离玩家最近的金币
+local function findNearestCoin(position)
+	local nearest, nearestDist = nil, math.huge
+	for _, coin in getAvailableCoins() do
+		local dist = (coin.Position - position).Magnitude
+		if dist < nearestDist then
+			nearest, nearestDist = coin, dist
+		end
+	end
+	return nearest
+end
+
+-- 让玩家飞向指定金币，返回是否成功到达
+local function flyToCoin(player, coin)
+	local character = player.Character
+	if not character then return false end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then return false end
+
+	-- 飞行过程中关闭物理干扰
+	humanoid.PlatformStand = true
+	root.Anchored = false
+
+	local connection
+	local arrived = false
+
+	connection = RunService.Heartbeat:Connect(function(dt)
+		if not coin.Parent or coin:GetAttribute("Available") == false then
+			-- 金币被别人拿走了
+			arrived = false
+			connection:Disconnect()
+			return
+		end
+
+		local targetPos = coin.Position
+		local currentPos = root.Position
+		local direction = targetPos - currentPos
+		local distance = direction.Magnitude
+
+		if distance <= ARRIVE_DISTANCE then
+			arrived = true
+			connection:Disconnect()
+			return
+		end
+
+		-- 平滑移动
+		local step = math.min(FLY_SPEED * dt, distance)
+		root.CFrame = root.CFrame + direction.Unit * step
+	end)
+
+	-- 等待到达或超时
+	local startTime = os.clock()
+	while connection.Connected and os.clock() - startTime < 15 do
+		task.wait(0.05)
+	end
+	if connection.Connected then
+		connection:Disconnect()
+	end
+
+	humanoid.PlatformStand = false
+	return arrived
+end
+
+-- 单个玩家的自动收集循环
+local function startAutoFarm(player)
+	task.spawn(function()
+		while player.Parent do
+			local character = player.Character
+			if not character then
+				task.wait(0.5)
+				continue
+			end
+			local root = character:FindFirstChild("HumanoidRootPart")
+			if not root then
+				task.wait(0.5)
+				continue
+			end
+
+			local coin = findNearestCoin(root.Position)
+			if not coin then
+				task.wait(0.5)
+				continue
+			end
+
+			coin:SetAttribute("Available", false)
+			local success = flyToCoin(player, coin)
+
+			if success then
+				-- 收集：隐藏金币、加分
+				coin.Transparency = 1
+				coin.CanTouch = false
+
+				local leaderstats = player:FindFirstChild("leaderstats")
+				local coinsValue = leaderstats and leaderstats:FindFirstChild("Coins")
+				if coinsValue then
+					coinsValue.Value = coinsValue.Value + 1
+				end
+
+				-- 定时恢复
+				task.delay(RESPAWN_TIME, function()
+					if coin.Parent then
+						coin.Transparency = 0
+						coin.CanTouch = true
+						coin:SetAttribute("Available", true)
+					end
+				end)
+			else
+				-- 没到达，释放金币让别人拿
+				if coin.Parent then
+					coin:SetAttribute("Available", true)
+				end
+			end
+
+			task.wait(0.1)
+		end
+	end)
+end
+
+-- 新玩家加入时启动
+Players.PlayerAdded:Connect(startAutoFarm)
+
+-- 已有玩家也启动
+for _, player in Players:GetPlayers() do
+	startAutoFarm(player)
+end
+
+-- 初始化金币属性
+for _, coin in coinsFolder:GetChildren() do
+	if coin:IsA("BasePart") then
+		coin:SetAttribute("Available", true)
+	end
+end
