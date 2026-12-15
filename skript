@@ -1,8 +1,8 @@
 -- ============================================================
--- XenoCoinFarm v3.3 — стабильная версия
+-- XenoCoinFarm v3.4 — стабильная версия
+-- Подлетел → остановился → подобрал → полетел дальше
 -- Раунд = есть монета в радиусе 200, Лобби = нет монет
 -- Ноклип на всех частях включая HumanoidRootPart
--- Отладка раз в 2 секунды
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -26,6 +26,7 @@ local State = {
 	IsLobby = true,
 	Busy = false,
 	CoinRadius = 200,
+	CollectPause = 0.2,     -- пауза после остановки, чтобы сервер засчитал
 }
 
 -- ============================================================
@@ -169,7 +170,10 @@ local function moveTo(targetPos, offsetY, onBack)
 	end
 	if conn.Connected then conn:Disconnect() end
 
+	-- Останавливаемся
+	bv.Velocity = Vector3.new(0, 0, 0)
 	bv:Destroy()
+
 	if root.Parent then
 		hum.PlatformStand = false
 	end
@@ -177,37 +181,23 @@ local function moveTo(targetPos, offsetY, onBack)
 end
 
 -- ============================================================
--- СБОР
+-- СБОР (просто остановился и ждём, пока сервер засчитает)
 -- ============================================================
 local function tryCollect(coin)
-	local char = LP.Character
-	if not char or not coin or not coin.Parent then return false end
-	local root = char:FindFirstChild("HumanoidRootPart")
-	if not root then return false end
+	if not coin or not coin.Parent then return false end
 
-	local fired = false
-	if firetouchinterest then
-		local ok = pcall(function()
-			firetouchinterest(root, coin, 0)
-		end)
-		if ok then
-			fired = true
-			task.wait(0.03)
-			pcall(function()
-				firetouchinterest(root, coin, 1)
-			end)
-		end
-	end
-	if not fired then
-		pcall(function()
-			coin.Touched:Fire(root)
-		end)
-	end
+	-- Пауза, пока сервер сам засчитает сбор по расстоянию
+	task.wait(State.CollectPause)
 
-	task.wait(0.15)
-
+	-- Проверяем, исчезла ли монета
 	if not coin.Parent then return true end
 	if coin.Transparency >= 1 then return true end
+
+	-- Ещё одна короткая пауза
+	task.wait(0.1)
+	if not coin.Parent then return true end
+	if coin.Transparency >= 1 then return true end
+
 	return false
 end
 
@@ -228,7 +218,6 @@ local function mainLoop()
 			State.IsLobby = true
 		end
 
-		-- Отладка раз в 2 секунды
 		if tick() - lastDebug > 2 then
 			lastDebug = tick()
 			local totalCoins = 0
@@ -263,8 +252,11 @@ local function mainLoop()
 		local offsetY = (State.Mode == "UnderMap") and State.OffsetY or 0
 		local onBack = (State.Mode == "UnderMap")
 
-		local ok = moveTo(coin.Position, offsetY, onBack)
-		if ok and coin.Parent then
+		-- 1. Летим к монете
+		local arrived = moveTo(coin.Position, offsetY, onBack)
+
+		-- 2. Остановились, подбираем
+		if arrived and coin.Parent then
 			local collected = tryCollect(coin)
 			if collected then
 				State.Collected = State.Collected + 1
@@ -274,11 +266,12 @@ local function mainLoop()
 			end
 		end
 
+		-- 3. Летим к следующей
 		if coin.Parent then
 			coin:SetAttribute("CFBusy", false)
 		end
 		State.Busy = false
-		task.wait(0.1)
+		task.wait(0.05)
 	end
 	State.Busy = false
 end
