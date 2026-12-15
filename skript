@@ -1,15 +1,27 @@
 -- ============================================================
--- XenoCoinFarm v3.6 — плавный подлёт через AlignPosition
+-- XenoCoinFarm v3.7 — плавный подлёт через AlignPosition
 -- Летит ровно на монету, плавно тормозит, подбирает
 -- Раунд = есть монета в радиусе 200, Лобби = нет монет
 -- Ноклип на всех частях включая HumanoidRootPart
+-- Анти-AFK через VirtualUser
 -- ============================================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local VirtualUser = game:GetService("VirtualUser")
 
 local LP = Players.LocalPlayer
+
+-- ============================================================
+-- АНТИ-AFK
+-- ============================================================
+LP.Idled:Connect(function()
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end)
 
 -- ============================================================
 -- СОСТОЯНИЕ
@@ -17,7 +29,7 @@ local LP = Players.LocalPlayer
 local State = {
 	Speed = 60,
 	OffsetY = 2.0,
-	ArriveDist = 1.5,       -- остановка почти в центре монеты
+	ArriveDist = 1.5,
 	Mode = "Normal",        -- "Normal" | "UnderMap"
 	Noclip = true,
 	Farm = true,
@@ -127,7 +139,6 @@ local function moveTo(targetPos, offsetY, onBack)
 
 	hum.PlatformStand = true
 
-	-- Создаём AlignPosition
 	local attach = Instance.new("Attachment")
 	attach.Parent = root
 
@@ -165,7 +176,6 @@ local function moveTo(targetPos, offsetY, onBack)
 			return
 		end
 
-		-- Если цель сдвинулась — обновляем
 		if (align.Position - goal).Magnitude > 1 then
 			align.Position = goal
 		end
