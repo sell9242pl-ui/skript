@@ -1,6 +1,7 @@
 -- ============================================================
 -- AutoCoinFarm для Xeno — всё в одном скрипте
 -- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
+-- Персонаж лежит на спине, пролетает под монетой
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -17,26 +18,24 @@ local currentSpeed = DEFAULT_SPEED
 local coinsCollected = 0
 local autoFarmEnabled = true
 
+-- Смещение вниз: насколько ниже монеты лететь
+-- Подберите под размер хитбокса персонажа (обычно 1.5–2.5)
+local UNDER_COIN_OFFSET = 2.0
+
 -- ========== ОТЛАДКА ==========
 local function log(...)
 	print("[XenoCoinFarm]", ...)
 end
 
 -- ========== ОПРЕДЕЛЕНИЕ ЛОББИ / РАУНД ==========
--- Проверяем несколько признаков: Neutral, атрибут PlayerState, имя команды
 local function isInLobby()
-	-- Признак 1: Neutral == true обычно означает лобби/вне раунда
 	if LocalPlayer.Neutral == true then
 		return true
 	end
-
-	-- Признак 2: атрибут PlayerState
 	local state = LocalPlayer:GetAttribute("PlayerState")
 	if state == "InLobby" or state == "Lobby" then
 		return true
 	end
-
-	-- Признак 3: имя команды содержит lobby/spectator
 	local team = LocalPlayer.Team
 	if team then
 		local n = team.Name:lower()
@@ -44,7 +43,6 @@ local function isInLobby()
 			return true
 		end
 	end
-
 	return false
 end
 
@@ -149,7 +147,15 @@ local function disableNoClip(character)
 	end
 end
 
--- ========== ПОЛЁТ ==========
+-- ========== ПОВОРОТ НА СПИНУ ==========
+local function layOnBack(root)
+	-- Поворачиваем на -90° вокруг X: персонаж лежит на спине, лицом вверх
+	-- Сохраняем текущую позицию, меняем только ориентацию
+	local pos = root.Position
+	root.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-90), 0, 0)
+end
+
+-- ========== ПОЛЁТ ПОД МОНЕТОЙ ==========
 local function flyToCoin(coin)
 	local character = LocalPlayer.Character
 	if not character then return false end
@@ -160,6 +166,7 @@ local function flyToCoin(coin)
 	humanoid.PlatformStand = true
 	root.Anchored = false
 	enableNoClip(character)
+	layOnBack(root)  -- кладём на спину
 
 	local connection
 	local arrived = false
@@ -171,7 +178,8 @@ local function flyToCoin(coin)
 			return
 		end
 
-		local targetPos = coin.Position
+		-- Цель — под монетой, смещение вниз
+		local targetPos = coin.Position - Vector3.new(0, UNDER_COIN_OFFSET, 0)
 		local currentPos = root.Position
 		local direction = targetPos - currentPos
 		local distance = direction.Magnitude
@@ -183,7 +191,10 @@ local function flyToCoin(coin)
 		end
 
 		local step = math.min(currentSpeed * dt, distance)
-		root.CFrame = root.CFrame + direction.Unit * step
+		local newPos = currentPos + direction.Unit * step
+
+		-- Сохраняем поворот на спину при каждом шаге
+		root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
 	end)
 
 	local startTime = os.clock()
@@ -204,7 +215,6 @@ local function startAutoFarm()
 	task.spawn(function()
 		log("Авто-фарм запущен")
 		while autoFarmEnabled and LocalPlayer.Parent do
-			-- Проверка: если в лобби — ничего не делаем
 			if isInLobby() then
 				task.wait(1)
 				continue
@@ -275,7 +285,7 @@ local function createMenu()
 	toggleButton.Parent = screenGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 270, 0, 260)
+	panel.Size = UDim2.new(0, 270, 0, 290)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	panel.Visible = false
@@ -325,9 +335,27 @@ local function createMenu()
 	toggleFarmButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 	toggleFarmButton.Parent = panel
 
+	local offsetLabel = Instance.new("TextLabel")
+	offsetLabel.Size = UDim2.new(1, -20, 0, 25)
+	offsetLabel.Position = UDim2.new(0, 10, 0, 155)
+	offsetLabel.Text = "Смещение вниз: " .. UNDER_COIN_OFFSET
+	offsetLabel.TextScaled = true
+	offsetLabel.BackgroundTransparency = 1
+	offsetLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+	offsetLabel.Parent = panel
+
+	local offsetBox = Instance.new("TextBox")
+	offsetBox.Size = UDim2.new(1, -20, 0, 30)
+	offsetBox.Position = UDim2.new(0, 10, 0, 185)
+	offsetBox.Text = tostring(UNDER_COIN_OFFSET)
+	offsetBox.TextScaled = true
+	offsetBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+	offsetBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	offsetBox.Parent = panel
+
 	local counterLabel = Instance.new("TextLabel")
-	counterLabel.Size = UDim2.new(1, -20, 0, 30)
-	counterLabel.Position = UDim2.new(0, 10, 0, 155)
+	counterLabel.Size = UDim2.new(1, -20, 0, 25)
+	counterLabel.Position = UDim2.new(0, 10, 0, 220)
 	counterLabel.Text = "Собрано: " .. coinsCollected
 	counterLabel.TextScaled = true
 	counterLabel.BackgroundTransparency = 1
@@ -335,8 +363,8 @@ local function createMenu()
 	counterLabel.Parent = panel
 
 	local stateLabel = Instance.new("TextLabel")
-	stateLabel.Size = UDim2.new(1, -20, 0, 30)
-	stateLabel.Position = UDim2.new(0, 10, 0, 190)
+	stateLabel.Size = UDim2.new(1, -20, 0, 25)
+	stateLabel.Position = UDim2.new(0, 10, 0, 250)
 	stateLabel.Text = "Статус: ..."
 	stateLabel.TextScaled = true
 	stateLabel.BackgroundTransparency = 1
@@ -356,8 +384,23 @@ local function createMenu()
 		log("Скорость установлена:", num)
 	end
 
+	local function applyOffset()
+		local num = tonumber(offsetBox.Text)
+		if not num then
+			offsetBox.Text = tostring(UNDER_COIN_OFFSET)
+			return
+		end
+		num = math.clamp(num, 0.5, 10)
+		UNDER_COIN_OFFSET = num
+		offsetBox.Text = tostring(num)
+		offsetLabel.Text = "Смещение вниз: " .. num
+		log("Смещение установлено:", num)
+	end
+
 	applyButton.MouseButton1Click:Connect(applySpeed)
 	slider.FocusLost:Connect(applySpeed)
+
+	offsetBox.FocusLost:Connect(applyOffset)
 
 	toggleFarmButton.MouseButton1Click:Connect(function()
 		autoFarmEnabled = not autoFarmEnabled
@@ -374,7 +417,6 @@ local function createMenu()
 		panel.Visible = not panel.Visible
 	end)
 
-	-- Обновление счётчика и статуса
 	task.spawn(function()
 		while screenGui.Parent do
 			counterLabel.Text = "Собрано: " .. coinsCollected
