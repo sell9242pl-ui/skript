@@ -1,456 +1,319 @@
+
 -- ============================================================
--- AutoCoinFarm для Xeno — всё в одном скрипте
--- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
--- Персонаж лежит на спине, пролетает под монетой
--- Система лобби и ноклип взяты из ExsutClub V85
+-- XENO HUB | Modern UI
+-- Single-file Roblox Studio LocalScript
 -- ============================================================
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
-local LocalPlayer = Players.LocalPlayer
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
 
--- ========== НАСТРОЙКИ ==========
-local ARRIVE_DISTANCE = 4
-local RESPAWN_TIME = 8
-local DEFAULT_SPEED = 60
-local currentSpeed = DEFAULT_SPEED
-local coinsCollected = 0
-local autoFarmEnabled = true
-local UNDER_COIN_OFFSET = 2.0
-local noclipEnabled = true
+local COLORS = {
+    Background = Color3.fromRGB(13, 17, 27),
+    Panel = Color3.fromRGB(21, 28, 43),
+    Element = Color3.fromRGB(29, 39, 57),
+    Accent = Color3.fromRGB(40, 190, 255),
+    White = Color3.fromRGB(240, 245, 255),
+    Gray = Color3.fromRGB(145, 160, 180),
+    Green = Color3.fromRGB(65, 220, 145),
+    Red = Color3.fromRGB(255, 85, 100)
+}
 
--- ========== ОТЛАДКА ==========
-local function log(...)
-	print("[XenoCoinFarm]", ...)
+local old = PlayerGui:FindFirstChild("XenoHub")
+if old then old:Destroy() end
+
+local function create(class, props, parent)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do
+        obj[key] = value
+    end
+    obj.Parent = parent
+    return obj
 end
 
--- ============================================================
--- УСИЛЕННАЯ ПРОВЕРКА ЛОББИ (из ExsutClub V85)
--- ============================================================
-local isInLobbyCache = true
-
-local function isInLobby()
-	local pgui = LocalPlayer:FindFirstChild("PlayerGui")
-	if not pgui then return true end
-
-	-- 1. Поиск текста в UI
-	for _, v in ipairs(pgui:GetDescendants()) do
-		if v:IsA("TextLabel") and v.Visible then
-			local txt = v.Text:lower()
-			if txt:find("waiting for your turn") or txt:find("игра начинается") or txt:find("ожидание") then
-				return true
-			end
-		end
-	end
-
-	-- 2. MainGUI.Game / MainGUI.Lobby
-	local mainGui = pgui:FindFirstChild("MainGUI")
-	if mainGui then
-		local gameGui = mainGui:FindFirstChild("Game")
-		if gameGui and gameGui:IsA("GuiObject") and gameGui.Visible then return false end
-		local lobbyGui = mainGui:FindFirstChild("Lobby")
-		if lobbyGui and lobbyGui:IsA("GuiObject") and lobbyGui.Visible then return true end
-	end
-
-	-- 3. Подсчёт монет
-	local coinCount = 0
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if (obj.Name == "Coin_Server" or obj.Name == "MainCoin") and obj:IsA("BasePart") then
-			coinCount = coinCount + 1
-			if coinCount > 5 then break end
-		end
-	end
-	if coinCount <= 5 then return true end
-
-	-- 4. Высота HRP
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp.Position.Y > 500 then return true end
-
-	-- 5. Наличие объектов карты
-	local hasMapObjects = false
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj.Name == "Map" or obj.Name == "GameMap" or obj.Name == "Arena" then
-			hasMapObjects = true; break
-		end
-	end
-	if not hasMapObjects and coinCount <= 5 then return true end
-
-	return false
+local function corner(parent, radius)
+    create("UICorner", {
+        CornerRadius = UDim.new(0, radius)
+    }, parent)
 end
 
-task.spawn(function()
-	while true do
-		task.wait(0.2)
-		isInLobbyCache = isInLobby()
-	end
+local function tween(obj, props, duration)
+    TweenService:Create(
+        obj,
+        TweenInfo.new(duration or 0.2),
+        props
+    ):Play()
+end
+
+local gui = create("ScreenGui", {
+    Name = "XenoHub",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+}, PlayerGui)
+
+local main = create("Frame", {
+    Name = "Main",
+    Size = UDim2.fromOffset(390, 430),
+    Position = UDim2.new(0.5, -195, 0.5, -215),
+    BackgroundColor3 = COLORS.Background,
+    BorderSizePixel = 0
+}, gui)
+
+corner(main, 14)
+
+create("UIStroke", {
+    Color = COLORS.Accent,
+    Transparency = 0.65,
+    Thickness = 1.2
+}, main)
+
+-- HEADER
+
+local header = create("Frame", {
+    Size = UDim2.new(1, 0, 0, 65),
+    BackgroundColor3 = COLORS.Panel,
+    BorderSizePixel = 0
+}, main)
+
+corner(header, 14)
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(18, 8),
+    Size = UDim2.fromOffset(220, 28),
+    BackgroundTransparency = 1,
+    Text = "XENO HUB",
+    TextColor3 = COLORS.White,
+    TextSize = 23,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, header)
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(19, 36),
+    Size = UDim2.fromOffset(220, 18),
+    BackgroundTransparency = 1,
+    Text = "CONTROL PANEL  •  MM2",
+    TextColor3 = COLORS.Gray,
+    TextSize = 10,
+    Font = Enum.Font.GothamMedium,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, header)
+
+local minimize = create("TextButton", {
+    Size = UDim2.fromOffset(35, 35),
+    Position = UDim2.new(1, -48, 0, 15),
+    BackgroundColor3 = COLORS.Element,
+    Text = "—",
+    TextColor3 = COLORS.White,
+    TextSize = 20,
+    Font = Enum.Font.GothamBold
+}, header)
+
+corner(minimize, 8)
+
+-- DRAG WINDOW
+
+local dragging = false
+local dragStart
+local startPosition
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPosition = main.Position
+    end
 end)
 
--- ========== ПОЛУЧЕНИЕ GUI-КОНТЕЙНЕРА ==========
-local function getGuiParent()
-	if gethui then
-		local ok, hui = pcall(gethui)
-		if ok and hui then return hui end
-	end
-	local ok, coreGui = pcall(function()
-		return game:GetService("CoreGui")
-	end)
-	if ok and coreGui then return coreGui end
-	return LocalPlayer:WaitForChild("PlayerGui")
-end
-
--- ========== ПОИСК МОНЕТ ==========
--- Ищем Coin_Server и MainCoin (как в ExsutClub), плюс общий Coin
-local function isCoinCandidate(obj)
-	if not obj:IsA("BasePart") then return false end
-	local name = obj.Name
-	if name == "Coin_Server" or name == "MainCoin" then return true end
-	local lower = name:lower()
-	if lower == "coin" or lower:find("coin") then return true end
-	if obj:GetAttribute("Coin") then return true end
-	return false
-end
-
-local function getAvailableCoins()
-	local list = {}
-	for _, obj in workspace:GetDescendants() do
-		if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
-			table.insert(list, obj)
-		end
-	end
-	return list
-end
-
-local function findNearestCoin(position)
-	local nearest, nearestDist = nil, math.huge
-	for _, coin in getAvailableCoins() do
-		local dist = (coin.Position - position).Magnitude
-		if dist < nearestDist then
-			nearest, nearestDist = coin, dist
-		end
-	end
-	return nearest
-end
-
--- ========== ПОВОРОТ НА СПИНУ ==========
-local function layOnBack(root)
-	local pos = root.Position
-	root.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-90), 0, 0)
-end
-
--- ========== ПОЛЁТ ПОД МОНЕТОЙ ==========
-local function flyToCoin(coin)
-	local character = LocalPlayer.Character
-	if not character then return false end
-	local root = character:FindFirstChild("HumanoidRootPart")
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if not root or not humanoid then return false end
-
-	humanoid.PlatformStand = true
-	root.Anchored = false
-	layOnBack(root)
-
-	local connection
-	local arrived = false
-
-	connection = RunService.Heartbeat:Connect(function(dt)
-		if not coin or not coin.Parent then
-			arrived = false
-			connection:Disconnect()
-			return
-		end
-
-		local targetPos = coin.Position - Vector3.new(0, UNDER_COIN_OFFSET, 0)
-		local currentPos = root.Position
-		local direction = targetPos - currentPos
-		local distance = direction.Magnitude
-
-		if distance <= ARRIVE_DISTANCE then
-			arrived = true
-			connection:Disconnect()
-			return
-		end
-
-		local step = math.min(currentSpeed * dt, distance)
-		local newPos = currentPos + direction.Unit * step
-		root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
-	end)
-
-	local startTime = os.clock()
-	while connection.Connected and os.clock() - startTime < 15 do
-		task.wait(0.05)
-	end
-	if connection.Connected then
-		connection:Disconnect()
-	end
-
-	humanoid.PlatformStand = false
-	return arrived
-end
-
--- ========== АВТО-ФАРМ ==========
-local function startAutoFarm()
-	task.spawn(function()
-		log("Авто-фарм запущен")
-		while autoFarmEnabled and LocalPlayer.Parent do
-			if isInLobbyCache then
-				task.wait(0.5)
-				continue
-			end
-
-			local character = LocalPlayer.Character
-			if not character then
-				task.wait(0.5)
-				continue
-			end
-			local root = character:FindFirstChild("HumanoidRootPart")
-			if not root then
-				task.wait(0.5)
-				continue
-			end
-
-			local coin = findNearestCoin(root.Position)
-			if not coin then
-				task.wait(0.5)
-				continue
-			end
-
-			coin:SetAttribute("XenoAvailable", false)
-			local success = flyToCoin(coin)
-
-			if success then
-				coin.Transparency = 1
-				coinsCollected = coinsCollected + 1
-				log("Собрана монета, всего:", coinsCollected)
-				task.delay(RESPAWN_TIME, function()
-					if coin and coin.Parent then
-						coin.Transparency = 0
-						coin:SetAttribute("XenoAvailable", true)
-					end
-				end)
-			else
-				if coin and coin.Parent then
-					coin:SetAttribute("XenoAvailable", true)
-				end
-			end
-
-			task.wait(0.1)
-		end
-		log("Авто-фарм остановлен")
-	end)
-end
-
--- ============================================================
--- НОКЛИП (из ExsutClub V85)
--- ============================================================
-RunService.Stepped:Connect(function()
-	if not LocalPlayer.Character then return end
-	if noclipEnabled or (autoFarmEnabled and not isInLobbyCache) then
-		for _, p in ipairs(LocalPlayer.Character:GetDescendants()) do
-			if p:IsA("BasePart") then p.CanCollide = false end
-		end
-	end
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
 end)
 
--- ========== МЕНЮ ==========
-local function createMenu()
-	local parent = getGuiParent()
-	log("GUI parent:", parent and parent:GetFullName() or "nil")
-
-	local old = parent:FindFirstChild("XenoCoinMenu")
-	if old then old:Destroy() end
-
-	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "XenoCoinMenu"
-	screenGui.ResetOnSpawn = false
-	screenGui.Parent = parent
-
-	local toggleButton = Instance.new("TextButton")
-	toggleButton.Size = UDim2.new(0, 130, 0, 40)
-	toggleButton.Position = UDim2.new(0, 10, 0, 10)
-	toggleButton.Text = "⚙ Монеты"
-	toggleButton.TextScaled = true
-	toggleButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-	toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toggleButton.Parent = screenGui
-
-	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 280, 0, 340)
-	panel.Position = UDim2.new(0, 10, 0, 60)
-	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-	panel.Visible = false
-	panel.Parent = screenGui
-
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, 0, 0, 30)
-	title.Text = "Скорость полёта (1-100)"
-	title.TextScaled = true
-	title.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.Parent = panel
-
-	local valueLabel = Instance.new("TextLabel")
-	valueLabel.Size = UDim2.new(1, 0, 0, 30)
-	valueLabel.Position = UDim2.new(0, 0, 0, 35)
-	valueLabel.Text = tostring(currentSpeed)
-	valueLabel.TextScaled = true
-	valueLabel.BackgroundTransparency = 1
-	valueLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-	valueLabel.Parent = panel
-
-	local slider = Instance.new("TextBox")
-	slider.Size = UDim2.new(1, -20, 0, 30)
-	slider.Position = UDim2.new(0, 10, 0, 70)
-	slider.Text = tostring(currentSpeed)
-	slider.TextScaled = true
-	slider.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-	slider.TextColor3 = Color3.fromRGB(255, 255, 255)
-	slider.Parent = panel
-
-	local applyButton = Instance.new("TextButton")
-	applyButton.Size = UDim2.new(0.5, -15, 0, 35)
-	applyButton.Position = UDim2.new(0, 10, 0, 110)
-	applyButton.Text = "Применить"
-	applyButton.TextScaled = true
-	applyButton.BackgroundColor3 = Color3.fromRGB(0, 120, 200)
-	applyButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-	applyButton.Parent = panel
-
-	local toggleFarmButton = Instance.new("TextButton")
-	toggleFarmButton.Size = UDim2.new(0.5, -15, 0, 35)
-	toggleFarmButton.Position = UDim2.new(0.5, 5, 0, 110)
-	toggleFarmButton.Text = "Стоп"
-	toggleFarmButton.TextScaled = true
-	toggleFarmButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
-	toggleFarmButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toggleFarmButton.Parent = panel
-
-	local offsetLabel = Instance.new("TextLabel")
-	offsetLabel.Size = UDim2.new(1, -20, 0, 25)
-	offsetLabel.Position = UDim2.new(0, 10, 0, 155)
-	offsetLabel.Text = "Смещение вниз: " .. UNDER_COIN_OFFSET
-	offsetLabel.TextScaled = true
-	offsetLabel.BackgroundTransparency = 1
-	offsetLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
-	offsetLabel.Parent = panel
-
-	local offsetBox = Instance.new("TextBox")
-	offsetBox.Size = UDim2.new(1, -20, 0, 30)
-	offsetBox.Position = UDim2.new(0, 10, 0, 185)
-	offsetBox.Text = tostring(UNDER_COIN_OFFSET)
-	offsetBox.TextScaled = true
-	offsetBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-	offsetBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-	offsetBox.Parent = panel
-
-	local counterLabel = Instance.new("TextLabel")
-	counterLabel.Size = UDim2.new(1, -20, 0, 25)
-	counterLabel.Position = UDim2.new(0, 10, 0, 220)
-	counterLabel.Text = "Собрано: " .. coinsCollected
-	counterLabel.TextScaled = true
-	counterLabel.BackgroundTransparency = 1
-	counterLabel.TextColor3 = Color3.fromRGB(255, 220, 100)
-	counterLabel.Parent = panel
-
-	local stateLabel = Instance.new("TextLabel")
-	stateLabel.Size = UDim2.new(1, -20, 0, 25)
-	stateLabel.Position = UDim2.new(0, 10, 0, 250)
-	stateLabel.Text = "Статус: ..."
-	stateLabel.TextScaled = true
-	stateLabel.BackgroundTransparency = 1
-	stateLabel.TextColor3 = Color3.fromRGB(150, 200, 255)
-	stateLabel.Parent = panel
-
-	local noclipButton = Instance.new("TextButton")
-	noclipButton.Size = UDim2.new(1, -20, 0, 30)
-	noclipButton.Position = UDim2.new(0, 10, 0, 285)
-	noclipButton.Text = "Noclip: ВКЛ"
-	noclipButton.TextScaled = true
-	noclipButton.BackgroundColor3 = Color3.fromRGB(60, 180, 60)
-	noclipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-	noclipButton.Parent = panel
-
-	local function applySpeed()
-		local num = tonumber(slider.Text)
-		if not num then
-			slider.Text = tostring(currentSpeed)
-			return
-		end
-		num = math.clamp(math.floor(num), 1, 100)
-		currentSpeed = num
-		slider.Text = tostring(num)
-		valueLabel.Text = tostring(num)
-		log("Скорость установлена:", num)
-	end
-
-	local function applyOffset()
-		local num = tonumber(offsetBox.Text)
-		if not num then
-			offsetBox.Text = tostring(UNDER_COIN_OFFSET)
-			return
-		end
-		num = math.clamp(num, 0.5, 10)
-		UNDER_COIN_OFFSET = num
-		offsetBox.Text = tostring(num)
-		offsetLabel.Text = "Смещение вниз: " .. num
-		log("Смещение установлено:", num)
-	end
-
-	applyButton.MouseButton1Click:Connect(applySpeed)
-	slider.FocusLost:Connect(applySpeed)
-	offsetBox.FocusLost:Connect(applyOffset)
-
-	toggleFarmButton.MouseButton1Click:Connect(function()
-		autoFarmEnabled = not autoFarmEnabled
-		toggleFarmButton.Text = autoFarmEnabled and "Стоп" or "Старт"
-		toggleFarmButton.BackgroundColor3 = autoFarmEnabled
-			and Color3.fromRGB(200, 60, 60)
-			or Color3.fromRGB(60, 180, 60)
-		if autoFarmEnabled then
-			startAutoFarm()
-		end
-	end)
-
-	noclipButton.MouseButton1Click:Connect(function()
-		noclipEnabled = not noclipEnabled
-		noclipButton.Text = noclipEnabled and "Noclip: ВКЛ" or "Noclip: ВЫКЛ"
-		noclipButton.BackgroundColor3 = noclipEnabled
-			and Color3.fromRGB(60, 180, 60)
-			or Color3.fromRGB(200, 60, 60)
-	end)
-
-	toggleButton.MouseButton1Click:Connect(function()
-		panel.Visible = not panel.Visible
-	end)
-
-	task.spawn(function()
-		while screenGui.Parent do
-			counterLabel.Text = "Собрано: " .. coinsCollected
-			stateLabel.Text = isInLobbyCache and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
-			task.wait(0.3)
-		end
-	end)
-
-	log("Меню создано успешно")
-end
-
--- ========== ЗАПУСК С pcall ==========
-local ok, err = pcall(function()
-	createMenu()
-	startAutoFarm()
-
-	LocalPlayer.CharacterAdded:Connect(function()
-		task.wait(1)
-		if autoFarmEnabled then
-			startAutoFarm()
-		end
-	end)
-
-	log("Скрипт полностью загружен. Скорость:", currentSpeed)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
 end)
 
-if not ok then
-	warn("[XenoCoinFarm] ОШИБКА:", err)
+local minimized = false
+
+minimize.MouseButton1Click:Connect(function()
+    minimized = not minimized
+
+    tween(main, {
+        Size = minimized
+            and UDim2.fromOffset(390, 65)
+            or UDim2.fromOffset(390, 430)
+    }, 0.25)
+
+    minimize.Text = minimized and "+" or "—"
+end)
+
+-- CONTENT
+
+local content = create("Frame", {
+    Position = UDim2.fromOffset(15, 80),
+    Size = UDim2.new(1, -30, 1, -95),
+    BackgroundTransparency = 1
+}, main)
+
+local layout = create("UIListLayout", {
+    Padding = UDim.new(0, 10),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, content)
+
+local function section(text)
+    return create("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 22),
+        BackgroundTransparency = 1,
+        Text = text,
+        TextColor3 = COLORS.Gray,
+        TextSize = 11,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left
+    }, content)
 end
+
+local function createCard(height)
+    local card = create("Frame", {
+        Size = UDim2.new(1, 0, 0, height),
+        BackgroundColor3 = COLORS.Panel,
+        BorderSizePixel = 0
+    }, content)
+
+    corner(card, 10)
+    return card
+end
+
+-- STATISTICS
+
+section("OVERVIEW")
+
+local stats = createCard(78)
+
+local countLabel = create("TextLabel", {
+    Position = UDim2.fromOffset(14, 10),
+    Size = UDim2.fromOffset(155, 22),
+    BackgroundTransparency = 1,
+    Text = "SESSION COUNTER",
+    TextColor3 = COLORS.Gray,
+    TextSize = 10,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, stats)
+
+local countValue = create("TextLabel", {
+    Position = UDim2.fromOffset(14, 32),
+    Size = UDim2.fromOffset(150, 32),
+    BackgroundTransparency = 1,
+    Text = "0",
+    TextColor3 = COLORS.Accent,
+    TextSize = 25,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, stats)
+
+local statusValue = create("TextLabel", {
+    Position = UDim2.new(1, -125, 0, 29),
+    Size = UDim2.fromOffset(110, 25),
+    BackgroundTransparency = 1,
+    Text = "READY",
+    TextColor3 = COLORS.Green,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold
+}, stats)
+
+-- SETTINGS
+
+section("SETTINGS")
+
+local settings = createCard(105)
+
+local speedLabel = create("TextLabel", {
+    Position = UDim2.fromOffset(14, 12),
+    Size = UDim2.new(1, -28, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "Interface speed: 60",
+    TextColor3 = COLORS.White,
+    TextSize = 13,
+    Font = Enum.Font.GothamMedium,
+    TextXAlignment = Enum.TextXAlignment.Left
+}, settings)
+
+local speedBox = create("TextBox", {
+    Position = UDim2.fromOffset(14, 43),
+    Size = UDim2.fromOffset(110, 35),
+    BackgroundColor3 = COLORS.Element,
+    Text = "60",
+    TextColor3 = COLORS.White,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    ClearTextOnFocus = false
+}, settings)
+
+corner(speedBox, 7)
+
+speedBox.FocusLost:Connect(function()
+    local value = tonumber(speedBox.Text)
+
+    if not value then
+        speedBox.Text = "60"
+        value = 60
+    end
+
+    value = math.clamp(math.floor(value), 1, 100)
+    speedBox.Text = tostring(value)
+    speedLabel.Text = "Interface speed: " .. value
+end)
+
+-- BUTTONS
+
+section("CONTROL")
+
+local button = create("TextButton", {
+    Size = UDim2.new(1, 0, 0, 42),
+    BackgroundColor3 = COLORS.Accent,
+    Text = "ACTIVATE DEMO",
+    TextColor3 = COLORS.Background,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = false
+}, content)
+
+corner(button, 9)
+
+local active = false
+
+button.MouseButton1Click:Connect(function()
+    active = not active
+
+    button.Text = active and "DEACTIVATE DEMO" or "ACTIVATE DEMO"
+    button.BackgroundColor3 = active and COLORS.Red or COLORS.Accent
+
+    statusValue.Text = active and "ACTIVE" or "READY"
+    statusValue.TextColor3 = active and COLORS.Green or COLORS.Green
+end)
+
+-- FOOTER
+
+local footer = create("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 18),
+    BackgroundTransparency = 1,
+    Text = "XENO HUB  •  UI EDITION",
+    TextColor3 = COLORS.Gray,
+    TextSize = 10,
+    Font = Enum.Font.GothamMedium
+}, content)
+
+print("[XENO HUB] Interface loaded successfully")
