@@ -1,74 +1,11 @@
 -- ============================================================
--- XenoCoinFarm v4.0 — оптимизированная версия
--- Плавный подлёт через переиспользуемый AlignPosition
--- Летит ровно на монету, плавно тормозит, подбирает
--- Раунд = есть монета в радиусе 200, Лобби = нет монет
--- Ноклип на всех частях включая HumanoidRootPart
--- Анти-AFK через VirtualUser
--- Knife Dodge (уклонение от ножа)
--- Оптимизации памяти: без GetDescendants() в цикле,
--- переиспользование AlignPosition/Attachment/BodyVelocity
--- ============================================================
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
-local VirtualUser = game:GetService("VirtualUser")
-
-local LP = Players.LocalPlayer
-
--- ============================================================
--- АНТИ-AFK
--- ============================================================
-LP.Idled:Connect(function()
-	pcall(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new())
-	end)
-end)
-
--- ============================================================
--- СОСТОЯНИЕ
--- ============================================================
-local State = {
-	Speed = 60,
-	OffsetY = 2.0,
-	ArriveDist = 1.5,
-	Mode = "Normal",        -- "Normal" | "UnderMap"
-	Noclip = true,
-	Farm = true,
-	Enabled = true,
-	Collected = 0,
-	IsLobby = true,
-	Busy = false,
-	CoinRadius = 200,
-	CollectPause = 0.2,
-}
-
--- ============================================================
--- УТИЛИТЫ
--- ============================================================
-local function log(...)
-	print("[CoinFarm]", ...)
-end
-
-local function getGuiParent()
-	if gethui then
-		local ok, h = pcall(gethui)
-		if ok and h and h.Parent then return h end
-	end
-	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
-	if ok and cg then return cg end
-	return LP:WaitForChild("PlayerGui")
-end
-
--- ============================================================
--- ПОИСК МОНЕТ (с кэшем, без GetDescendants() в цикле)
+-- ПОИСК МОНЕТ + ОПРЕДЕЛЕНИЕ РАУНДА
 -- ============================================================
 local coinCache = {}
 local lastCoinScan = 0
-local COIN_SCAN_INTERVAL = 1.0   -- увеличено с 0.5 до 1.0
+local COIN_SCAN_INTERVAL = 1.0
 local coinsFolder = nil
+local everSawCoin = false   -- монеты когда-либо появлялись
 
 local function isCoin(obj)
 	if not obj:IsA("BasePart") then return false end
@@ -91,17 +28,17 @@ local function refreshCoinCache()
 	end
 
 	if coinsFolder then
-		-- Обход только папки монет
 		for _, obj in ipairs(coinsFolder:GetDescendants()) do
 			if isCoin(obj) and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
 				table.insert(coinCache, obj)
+				everSawCoin = true
 			end
 		end
 	else
-		-- Fallback: только прямые дети Workspace (без рекурсии)
 		for _, obj in ipairs(Workspace:GetChildren()) do
 			if isCoin(obj) and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
 				table.insert(coinCache, obj)
+				everSawCoin = true
 			end
 		end
 	end
@@ -148,499 +85,97 @@ local function findNearestCoin(pos)
 end
 
 -- ============================================================
--- ПЕРЕИСПОЛЬЗУЕМЫЕ ALIGNPOSITION / ATTACHMENT
+-- ОПРЕДЕЛЕНИЕ РАУНДА (несколько признаков)
 -- ============================================================
-local alignAttachment = nil
-local alignPosition = nil
-
-local function ensureAlign(root)
-	if alignAttachment and alignAttachment.Parent == root then return end
-	if alignAttachment then alignAttachment:Destroy() end
-	if alignPosition then alignPosition:Destroy() end
-
-	alignAttachment = Instance.new("Attachment")
-	alignAttachment.Parent = root
-
-	alignPosition = Instance.new("AlignPosition")
-	alignPosition.Attachment0 = alignAttachment
-	alignPosition.Mode = Enum.PositionAlignmentMode.OneAttachment
-	alignPosition.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-	alignPosition.Responsiveness = 25
-	alignPosition.Enabled = false
-	alignPosition.Parent = root
-end
-
-local function destroyAlign()
-	if alignPosition then alignPosition:Destroy(); alignPosition = nil end
-	if alignAttachment then alignAttachment:Destroy(); alignAttachment = nil end
-end
-
--- ============================================================
--- ДВИЖЕНИЕ (AlignPosition — плавно тормозит у цели)
--- ============================================================
-local function moveTo(targetPos, offsetY, onBack)
-	local char = LP.Character
-	if not char then return false end
-	local root = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not root or not hum then return false end
-
-	hum.PlatformStand = true
-
-	ensureAlign(root)
-	alignPosition.MaxVelocity = State.Speed
-	alignPosition.Position = targetPos - Vector3.new(0, offsetY, 0)
-	alignPosition.Enabled = true
-
-	local arrived = false
-	local start = os.clock()
-
-	local conn
-	conn = RunService.Heartbeat:Connect(function(dt)
-		if not State.Enabled or not State.Farm then
-			conn:Disconnect()
-			return
-		end
-		if not root or not root.Parent then
-			conn:Disconnect()
-			return
-		end
-
-		local cur = root.Position
-		local goal = targetPos - Vector3.new(0, offsetY, 0)
-		local dist = (goal - cur).Magnitude
-
-		if dist <= State.ArriveDist then
-			arrived = true
-			alignPosition.Enabled = false
-			conn:Disconnect()
-			return
-		end
-
-		if (alignPosition.Position - goal).Magnitude > 1 then
-			alignPosition.Position = goal
-		end
-
-		if onBack then
-			root.CFrame = CFrame.new(cur) * CFrame.Angles(math.rad(-90), 0, 0)
-		end
-	end)
-
-	while conn.Connected and os.clock() - start < 12 do
-		task.wait(0.05)
-	end
-	if conn.Connected then conn:Disconnect() end
-
-	alignPosition.Enabled = false
-
-	if root.Parent then
-		hum.PlatformStand = false
-	end
-	return arrived
-end
-
--- ============================================================
--- СБОР
--- ============================================================
-local function tryCollect(coin)
-	if not coin or not coin.Parent then return false end
-
-	task.wait(State.CollectPause)
-
-	if not coin.Parent then return true end
-	if coin.Transparency >= 1 then return true end
-
-	task.wait(0.1)
-	if not coin.Parent then return true end
-	if coin.Transparency >= 1 then return true end
-
-	return false
-end
-
--- ============================================================
--- KNIFE DODGE — уклонение от брошенного ножа
--- ============================================================
-local KnifeDodge = {
-	Enabled = true,
-	Distance = 60,
-	Force = 35,
-	Duration = 0.35,
-	Cooldown = 0.8,
-}
-
-local lastDodge = 0
-local dodgeBV = nil
-
-local function doDodge(knifePos, knifeVel)
-	local char = LP.Character
-	if not char then return end
-	local root = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not root or not hum then return end
-
-	local myPos = root.Position
-	local toMe = myPos - knifePos
-	local dist = toMe.Magnitude
-	if dist > KnifeDodge.Distance then return end
-
-	local vel = knifeVel or Vector3.new(0, 0, 0)
-	if vel.Magnitude > 0.1 then
-		local dot = vel.Unit:Dot(toMe.Unit)
-		if dot < 0.5 then return end
-	end
-
-	local now = tick()
-	if now - lastDodge < KnifeDodge.Cooldown then return end
-	lastDodge = now
-
-	local knifeDir = vel.Magnitude > 0.1 and vel.Unit or toMe.Unit
-	local up = Vector3.new(0, 1, 0)
-	local right = knifeDir:Cross(up)
-	if right.Magnitude < 0.01 then
-		right = Vector3.new(1, 0, 0)
-	else
-		right = right.Unit
-	end
-
-	local dodgeVel = right * KnifeDodge.Force + Vector3.new(0, 8, 0)
-
-	if not dodgeBV or not dodgeBV.Parent then
-		dodgeBV = Instance.new("BodyVelocity")
-		dodgeBV.MaxForce = Vector3.new(1e4, 1e4, 1e4)
-		dodgeBV.Parent = root
-	end
-	dodgeBV.Velocity = dodgeVel
-
-	task.delay(KnifeDodge.Duration, function()
-		if dodgeBV then
-			dodgeBV.Velocity = Vector3.new(0, 0, 0)
-		end
-	end)
-end
-
-local function hookKnifeEvents()
-	local rs = game:GetService("ReplicatedStorage")
-	local possibleNames = {"KnifeThrown", "ThrowKnife", "KnifeThrow", "Throw"}
-
-	for _, name in ipairs(possibleNames) do
-		local ev = rs:FindFirstChild(name, true)
-		if ev and ev:IsA("RemoteEvent") then
-			ev.OnClientEvent:Connect(function(...)
-				if not KnifeDodge.Enabled then return end
-				local args = {...}
-				local knifePos, knifeVel = nil, nil
-				for _, arg in ipairs(args) do
-					if typeof(arg) == "Instance" and arg:IsA("BasePart") then
-						knifePos = arg.Position
-						knifeVel = arg.AssemblyLinearVelocity
-						break
-					elseif typeof(arg) == "Vector3" then
-						if not knifePos then
-							knifePos = arg
-						elseif not knifeVel then
-							knifeVel = arg
+local function hasAnyKnifeOrGun()
+	-- Проверяем всех игроков на наличие оружия
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local backpack = plr:FindFirstChildOfClass("Backpack")
+		local char = plr.Character
+		local containers = {char, backpack}
+		for _, c in ipairs(containers) do
+			if c then
+				for _, v in ipairs(c:GetChildren()) do
+					if v:IsA("Tool") then
+						local n = v.Name:lower()
+						if n:find("knife") or n:find("gun") or n:find("sheriff") then
+							return true
 						end
 					end
 				end
-				if knifePos then
-					doDodge(knifePos, knifeVel)
-				end
-			end)
-		end
-	end
-
-	Workspace.ChildAdded:Connect(function(obj)
-		if not KnifeDodge.Enabled then return end
-		if obj.Name == "Knife" or obj.Name == "StuckKnife" then
-			task.wait(0.05)
-			if obj and obj.Parent and obj:IsA("BasePart") then
-				doDodge(obj.Position, obj.AssemblyLinearVelocity)
 			end
 		end
-	end)
+	end
+	return false
 end
 
-hookKnifeEvents()
-
--- ============================================================
--- ОСНОВНОЙ ЦИКЛ
--- ============================================================
-local lastDebug = 0
-
-local function mainLoop()
-	while State.Enabled and LP.Parent do
-		local char = LP.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-
-		if root and hum and hum.Health > 0 then
-			State.IsLobby = not hasNearbyCoin(root.Position, State.CoinRadius)
-		else
-			State.IsLobby = true
+local function hasKnifeInWorld()
+	-- Проверяем наличие брошенного ножа в Workspace
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj:IsA("BasePart") and (obj.Name == "Knife" or obj.Name == "StuckKnife") then
+			return true
 		end
+	end
+	return false
+end
 
-		if tick() - lastDebug > 3 then
-			lastDebug = tick()
-			local pos = root and root.Position or Vector3.new(0, 0, 0)
-			log("Рядом:", countNearbyCoins(pos, State.CoinRadius), "| Лобби:", State.IsLobby, "| Farm:", State.Farm, "| Busy:", State.Busy)
+local function hasMapInWorld()
+	-- Проверяем наличие карты/арены (в лобби их нет)
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj.Name == "Map" or obj.Name == "GameMap" or obj.Name == "Arena" then
+			return true
 		end
+	end
+	return false
+end
 
-		if not State.Farm or State.IsLobby or State.Busy then
-			task.wait(0.25)
-			continue
-		end
-
-		if not root then
-			task.wait(0.25)
-			continue
-		end
-
-		local coin = findNearestCoin(root.Position)
-		if not coin then
-			task.wait(0.3)
-			continue
-		end
-
-		State.Busy = true
-		if coin.Parent then
-			coin:SetAttribute("CFBusy", true)
-		end
-
-		local offsetY = (State.Mode == "UnderMap") and State.OffsetY or 0
-		local onBack = (State.Mode == "UnderMap")
-
-		local arrived = moveTo(coin.Position, offsetY, onBack)
-
-		if arrived and coin.Parent then
-			local collected = tryCollect(coin)
-			if collected then
-				State.Collected = State.Collected + 1
-				log("Собрано:", State.Collected)
-			else
-				log("Не собралось")
+local function hasRoundUI()
+	-- Проверяем UI на наличие таймера раунда
+	local pgui = LP:FindFirstChild("PlayerGui")
+	if not pgui then return false end
+	for _, v in ipairs(pgui:GetDescendants()) do
+		if v:IsA("TextLabel") and v.Visible then
+			local txt = v.Text
+			if txt:match("^%d+:%d%d$") or txt:match("^%d%d:%d%d$") then
+				return true
 			end
 		end
-
-		if coin.Parent then
-			coin:SetAttribute("CFBusy", false)
-		end
-		State.Busy = false
-		task.wait(0.05)
 	end
-	State.Busy = false
-	destroyAlign()
+	return false
 end
 
--- ============================================================
--- НОКЛИП (все части включая HumanoidRootPart)
--- ============================================================
-RunService.Stepped:Connect(function()
-	if not State.Enabled then return end
+local function isRoundActive()
+	-- 1. Монеты рядом
 	local char = LP.Character
-	if not char then return end
-
-	local shouldNoclip = State.Noclip or (State.Farm and not State.IsLobby)
-	if not shouldNoclip then return end
-
-	for _, p in ipairs(char:GetDescendants()) do
-		if p:IsA("BasePart") then
-			p.CanCollide = false
-		end
-	end
-end)
-
--- ============================================================
--- МЕНЮ
--- ============================================================
-local function buildMenu()
-	local parent = getGuiParent()
-	local old = parent:FindFirstChild("CoinFarmMenu")
-	if old then old:Destroy() end
-
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "CoinFarmMenu"
-	gui.ResetOnSpawn = false
-	gui.Parent = parent
-
-	local openBtn = Instance.new("TextButton")
-	openBtn.Size = UDim2.new(0, 140, 0, 40)
-	openBtn.Position = UDim2.new(0, 10, 0, 10)
-	openBtn.Text = "💰 CoinFarm"
-	openBtn.TextScaled = true
-	openBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-	openBtn.TextColor3 = Color3.new(1, 1, 1)
-	openBtn.Parent = gui
-
-	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 280, 0, 420)
-	panel.Position = UDim2.new(0, 10, 0, 60)
-	panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-	panel.Visible = false
-	panel.Parent = gui
-
-	local function makeLabel(text, y)
-		local l = Instance.new("TextLabel")
-		l.Size = UDim2.new(1, -20, 0, 24)
-		l.Position = UDim2.new(0, 10, 0, y)
-		l.BackgroundTransparency = 1
-		l.Text = text
-		l.TextScaled = true
-		l.TextColor3 = Color3.new(0.9, 0.9, 0.9)
-		l.Parent = panel
-		return l
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root and hasNearbyCoin(root.Position, State.CoinRadius) then
+		return true
 	end
 
-	local function makeButton(text, y, color, cb)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(1, -20, 0, 28)
-		b.Position = UDim2.new(0, 10, 0, y)
-		b.Text = text
-		b.TextScaled = true
-		b.BackgroundColor3 = color
-		b.TextColor3 = Color3.new(1, 1, 1)
-		b.Parent = panel
-		b.MouseButton1Click:Connect(cb)
-		return b
+	-- 2. Монеты вообще есть (даже далеко)
+	if everSawCoin and #coinCache > 0 then
+		return true
 	end
 
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, 0, 0, 28)
-	title.Text = "Скорость (1-100)"
-	title.TextScaled = true
-	title.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-	title.TextColor3 = Color3.new(1, 1, 1)
-	title.Parent = panel
-
-	local speedBox = Instance.new("TextBox")
-	speedBox.Size = UDim2.new(1, -20, 0, 28)
-	speedBox.Position = UDim2.new(0, 10, 0, 32)
-	speedBox.Text = tostring(State.Speed)
-	speedBox.TextScaled = true
-	speedBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-	speedBox.TextColor3 = Color3.new(1, 1, 1)
-	speedBox.Parent = panel
-
-	local function applySpeed()
-		local n = tonumber(speedBox.Text)
-		if n then State.Speed = math.clamp(math.floor(n), 1, 100) end
-		speedBox.Text = tostring(State.Speed)
+	-- 3. Оружие у игроков
+	if hasAnyKnifeOrGun() then
+		return true
 	end
-	speedBox.FocusLost:Connect(applySpeed)
-	makeButton("Применить скорость", 64, Color3.fromRGB(0, 120, 200), applySpeed)
 
-	local farmBtn
-	farmBtn = makeButton("Фарм: ВКЛ", 98, Color3.fromRGB(200, 60, 60), function()
-		State.Farm = not State.Farm
-		farmBtn.Text = "Фарм: " .. (State.Farm and "ВКЛ" or "ВЫКЛ")
-		farmBtn.BackgroundColor3 = State.Farm and Color3.fromRGB(200, 60, 60) or Color3.fromRGB(60, 180, 60)
-	end)
+	-- 4. Нож в мире
+	if hasKnifeInWorld() then
+		return true
+	end
 
-	local modeBtn
-	modeBtn = makeButton("Режим: Обычный", 132, Color3.fromRGB(60, 60, 180), function()
-		if State.Mode == "Normal" then
-			State.Mode = "UnderMap"
-			modeBtn.Text = "Режим: Под картой (не доработан)"
-			modeBtn.BackgroundColor3 = Color3.fromRGB(180, 120, 40)
-		else
-			State.Mode = "Normal"
-			modeBtn.Text = "Режим: Обычный"
-			modeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 180)
-		end
-	end)
+	-- 5. Карта в мире
+	if hasMapInWorld() then
+		return true
+	end
 
-	local noclipBtn
-	noclipBtn = makeButton("Noclip: ВКЛ", 166, Color3.fromRGB(60, 180, 60), function()
-		State.Noclip = not State.Noclip
-		noclipBtn.Text = "Noclip: " .. (State.Noclip and "ВКЛ" or "ВЫКЛ")
-		noclipBtn.BackgroundColor3 = State.Noclip and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(200, 60, 60)
-	end)
+	-- 6. UI раунда
+	if hasRoundUI() then
+		return true
+	end
 
-	local dodgeBtn
-	dodgeBtn = makeButton("Knife Dodge: ВКЛ", 200, Color3.fromRGB(60, 180, 60), function()
-		KnifeDodge.Enabled = not KnifeDodge.Enabled
-		dodgeBtn.Text = "Knife Dodge: " .. (KnifeDodge.Enabled and "ВКЛ" or "ВЫКЛ")
-		dodgeBtn.BackgroundColor3 = KnifeDodge.Enabled and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(200, 60, 60)
-	end)
-
-	local offsetLabel = makeLabel("Смещение вниз: " .. State.OffsetY, 234)
-	local offsetBox = Instance.new("TextBox")
-	offsetBox.Size = UDim2.new(1, -20, 0, 26)
-	offsetBox.Position = UDim2.new(0, 10, 0, 260)
-	offsetBox.Text = tostring(State.OffsetY)
-	offsetBox.TextScaled = true
-	offsetBox.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-	offsetBox.TextColor3 = Color3.new(1, 1, 1)
-	offsetBox.Parent = panel
-	offsetBox.FocusLost:Connect(function()
-		local n = tonumber(offsetBox.Text)
-		if n then
-			State.OffsetY = math.clamp(n, 0.5, 20)
-			offsetLabel.Text = "Смещение вниз: " .. State.OffsetY
-		end
-		offsetBox.Text = tostring(State.OffsetY)
-	end)
-
-	local counter = makeLabel("Собрано: 0", 290)
-	local status = makeLabel("Статус: ...", 316)
-	local coinCountLbl = makeLabel("Монет рядом: 0", 342)
-
-	local offBtn = makeButton("ВЫКЛЮЧИТЬ СКРИПТ", 372, Color3.fromRGB(180, 40, 40), function()
-		State.Enabled = false
-		State.Farm = false
-		State.Noclip = false
-		State.Busy = false
-
-		local char = LP.Character
-		if char then
-			local root = char:FindFirstChild("HumanoidRootPart")
-			if root then root.Anchored = false end
-			local hum = char:FindFirstChildOfClass("Humanoid")
-			if hum then hum.PlatformStand = false end
-			for _, p in ipairs(char:GetDescendants()) do
-				if p:IsA("BasePart") then p.CanCollide = true end
-			end
-		end
-
-		destroyAlign()
-		if dodgeBV then dodgeBV:Destroy(); dodgeBV = nil end
-
-		offBtn.Text = "ВЫКЛЮЧЕНО"
-		offBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-		offBtn.Active = false
-		farmBtn.Text = "Фарм: ВЫКЛ"
-		noclipBtn.Text = "Noclip: ВЫКЛ"
-		dodgeBtn.Text = "Knife Dodge: ВЫКЛ"
-	end)
-
-	openBtn.MouseButton1Click:Connect(function()
-		panel.Visible = not panel.Visible
-	end)
-
-	task.spawn(function()
-		while gui.Parent do
-			pcall(function()
-				counter.Text = "Собрано: " .. State.Collected
-				if State.Enabled then
-					status.Text = State.IsLobby and "Статус: Лобби" or "Статус: Раунд"
-					local char = LP.Character
-					local root = char and char:FindFirstChild("HumanoidRootPart")
-					local nearby = 0
-					if root then
-						nearby = countNearbyCoins(root.Position, State.CoinRadius)
-					end
-					coinCountLbl.Text = "Монет рядом: " .. nearby
-				else
-					status.Text = "Статус: ВЫКЛ"
-					coinCountLbl.Text = "Монет рядом: —"
-				end
-			end)
-			task.wait(0.5)
-		end
-	end)
+	return false
 end
-
--- ============================================================
--- ЗАПУСК
--- ============================================================
-buildMenu()
-task.spawn(mainLoop)
