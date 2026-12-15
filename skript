@@ -1,6 +1,7 @@
 -- ============================================================
--- XenoCoinFarm v3 — стабильная версия
+-- XenoCoinFarm v3.1 — стабильная версия
 -- Один поток, одно состояние, физическое движение
+-- Кэш монет, кэш Backpack, защита Busy
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -36,11 +37,28 @@ end
 local function getGuiParent()
 	if gethui then
 		local ok, h = pcall(gethui)
-		if ok and h then return h end
+		if ok and h and h.Parent then return h end
 	end
 	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
 	if ok and cg then return cg end
 	return LP:WaitForChild("PlayerGui")
+end
+
+-- ============================================================
+-- КЭШ BACKPACK
+-- ============================================================
+local backpackCache = nil
+local lastBackpackScan = 0
+local BACKPACK_SCAN_INTERVAL = 0.5
+
+local function getBackpack()
+	local now = tick()
+	if now - lastBackpackScan < BACKPACK_SCAN_INTERVAL then
+		return backpackCache
+	end
+	lastBackpackScan = now
+	backpackCache = LP:FindFirstChildOfClass("Backpack")
+	return backpackCache
 end
 
 -- ============================================================
@@ -56,7 +74,7 @@ end
 
 local function detectRole()
 	local char = LP.Character
-	local backpack = LP:FindFirstChildOfClass("Backpack")
+	local backpack = getBackpack()
 
 	if hasTool(char, "knife") or hasTool(backpack, "knife") then
 		return "Murderer"
@@ -65,7 +83,6 @@ local function detectRole()
 		return "Sheriff"
 	end
 
-	-- GUI роли
 	local ok, role = pcall(function()
 		local pgui = LP:FindFirstChild("PlayerGui")
 		local cp = pgui and pgui:FindFirstChild("CrossPlatform")
@@ -79,7 +96,6 @@ local function detectRole()
 	end)
 	if ok and role then return role end
 
-	-- Жив → Innocent
 	if char then
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum and hum.Health > 0 then return "Innocent" end
@@ -98,8 +114,12 @@ local function checkLobby()
 end
 
 -- ============================================================
--- ПОИСК МОНЕТ
+-- ПОИСК МОНЕТ (с кэшем)
 -- ============================================================
+local coinCache = {}
+local lastCoinScan = 0
+local COIN_SCAN_INTERVAL = 1.0
+
 local function isCoin(obj)
 	if not obj:IsA("BasePart") then return false end
 	local n = obj.Name
@@ -110,10 +130,23 @@ local function isCoin(obj)
 	return false
 end
 
-local function findNearestCoin(pos)
-	local best, bestDist = nil, math.huge
+local function refreshCoinCache()
+	local now = tick()
+	if now - lastCoinScan < COIN_SCAN_INTERVAL then return end
+	lastCoinScan = now
+	coinCache = {}
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if isCoin(obj) and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
+			table.insert(coinCache, obj)
+		end
+	end
+end
+
+local function findNearestCoin(pos)
+	refreshCoinCache()
+	local best, bestDist = nil, math.huge
+	for _, obj in ipairs(coinCache) do
+		if obj.Parent and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
 			local d = (obj.Position - pos).Magnitude
 			if d < bestDist then
 				bestDist = d
@@ -147,7 +180,7 @@ local function moveTo(targetPos, offsetY, onBack)
 
 	local conn
 	conn = RunService.Heartbeat:Connect(function(dt)
-		if not State.Enabled then
+		if not State.Enabled or not State.Farm then
 			conn:Disconnect()
 			return
 		end
@@ -180,7 +213,9 @@ local function moveTo(targetPos, offsetY, onBack)
 	if conn.Connected then conn:Disconnect() end
 
 	bv:Destroy()
-	hum.PlatformStand = false
+	if root.Parent then
+		hum.PlatformStand = false
+	end
 	return arrived
 end
 
@@ -193,13 +228,20 @@ local function tryCollect(coin)
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not root then return false end
 
+	local fired = false
 	if firetouchinterest then
-		pcall(function()
+		local ok = pcall(function()
 			firetouchinterest(root, coin, 0)
-			task.wait(0.03)
-			firetouchinterest(root, coin, 1)
 		end)
-	else
+		if ok then
+			fired = true
+			task.wait(0.03)
+			pcall(function()
+				firetouchinterest(root, coin, 1)
+			end)
+		end
+	end
+	if not fired then
 		pcall(function()
 			coin.Touched:Fire(root)
 		end)
@@ -217,7 +259,6 @@ end
 -- ============================================================
 local function mainLoop()
 	while State.Enabled and LP.Parent do
-		-- Обновляем роль и лобби
 		State.Role = detectRole()
 		State.IsLobby = checkLobby()
 
@@ -240,7 +281,9 @@ local function mainLoop()
 		end
 
 		State.Busy = true
-		coin:SetAttribute("CFBusy", true)
+		if coin.Parent then
+			coin:SetAttribute("CFBusy", true)
+		end
 
 		local offsetY = (State.Mode == "UnderMap") and State.OffsetY or 0
 		local onBack = (State.Mode == "UnderMap")
@@ -256,10 +299,13 @@ local function mainLoop()
 			end
 		end
 
-		coin:SetAttribute("CFBusy", false)
+		if coin.Parent then
+			coin:SetAttribute("CFBusy", false)
+		end
 		State.Busy = false
 		task.wait(0.1)
 	end
+	State.Busy = false
 end
 
 -- ============================================================
@@ -410,6 +456,7 @@ local function buildMenu()
 		State.Enabled = false
 		State.Farm = false
 		State.Noclip = false
+		State.Busy = false
 
 		local char = LP.Character
 		if char then
@@ -433,17 +480,18 @@ local function buildMenu()
 		panel.Visible = not panel.Visible
 	end)
 
-	-- Обновление UI в отдельном потоке (только чтение состояния)
 	task.spawn(function()
 		while gui.Parent do
-			counter.Text = "Собрано: " .. State.Collected
-			if State.Enabled then
-				status.Text = State.IsLobby and "Статус: Лобби" or "Статус: Раунд"
-				roleLbl.Text = "Роль: " .. (State.Role or "нет")
-			else
-				status.Text = "Статус: ВЫКЛ"
-				roleLbl.Text = "Роль: —"
-			end
+			pcall(function()
+				counter.Text = "Собрано: " .. State.Collected
+				if State.Enabled then
+					status.Text = State.IsLobby and "Статус: Лобби" or "Статус: Раунд"
+					roleLbl.Text = "Роль: " .. (State.Role or "нет")
+				else
+					status.Text = "Статус: ВЫКЛ"
+					roleLbl.Text = "Роль: —"
+				end
+			end)
 			task.wait(0.3)
 		end
 	end)
