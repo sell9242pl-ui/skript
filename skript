@@ -1,8 +1,8 @@
 -- ============================================================
--- XenoCoinFarm v3.2 — стабильная версия
--- Один поток, одно состояние, физическое движение
--- Кэш монет, кэш Backpack, защита Busy
+-- XenoCoinFarm v3.3 — стабильная версия
+-- Раунд = есть монета в радиусе 200, Лобби = нет монет
 -- Ноклип на всех частях включая HumanoidRootPart
+-- Отладка раз в 2 секунды
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -24,8 +24,8 @@ local State = {
 	Enabled = true,
 	Collected = 0,
 	IsLobby = true,
-	Role = nil,
 	Busy = false,
+	CoinRadius = 200,
 }
 
 -- ============================================================
@@ -46,80 +46,11 @@ local function getGuiParent()
 end
 
 -- ============================================================
--- КЭШ BACKPACK
--- ============================================================
-local backpackCache = nil
-local lastBackpackScan = 0
-local BACKPACK_SCAN_INTERVAL = 0.5
-
-local function getBackpack()
-	local now = tick()
-	if now - lastBackpackScan < BACKPACK_SCAN_INTERVAL then
-		return backpackCache
-	end
-	lastBackpackScan = now
-	backpackCache = LP:FindFirstChildOfClass("Backpack")
-	return backpackCache
-end
-
--- ============================================================
--- РОЛЬ И ЛОББИ
--- ============================================================
-local function hasTool(container, keyword)
-	if not container then return false end
-	for _, v in ipairs(container:GetChildren()) do
-		if v:IsA("Tool") and v.Name:lower():find(keyword) then return true end
-	end
-	return false
-end
-
-local function detectRole()
-	local char = LP.Character
-	local backpack = getBackpack()
-
-	if hasTool(char, "knife") or hasTool(backpack, "knife") then
-		return "Murderer"
-	end
-	if hasTool(char, "gun") or hasTool(backpack, "gun") or hasTool(backpack, "sheriff") then
-		return "Sheriff"
-	end
-
-	local ok, role = pcall(function()
-		local pgui = LP:FindFirstChild("PlayerGui")
-		local cp = pgui and pgui:FindFirstChild("CrossPlatform")
-		local rs = cp and cp:FindFirstChild("RoleSelection")
-		local desktop = rs and rs:FindFirstChild("Desktop")
-		local lbl = desktop and desktop:FindFirstChild("Role")
-		if lbl and lbl.Text and lbl.Text ~= "" and lbl.Text ~= "1" then
-			return lbl.Text
-		end
-		return nil
-	end)
-	if ok and role then return role end
-
-	if char then
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if hum and hum.Health > 0 then return "Innocent" end
-	end
-
-	return nil
-end
-
-local function checkLobby()
-	local char = LP.Character
-	if not char then return true end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return true end
-	if not State.Role then return true end
-	return false
-end
-
--- ============================================================
 -- ПОИСК МОНЕТ (с кэшем)
 -- ============================================================
 local coinCache = {}
 local lastCoinScan = 0
-local COIN_SCAN_INTERVAL = 1.0
+local COIN_SCAN_INTERVAL = 0.5
 
 local function isCoin(obj)
 	if not obj:IsA("BasePart") then return false end
@@ -141,6 +72,31 @@ local function refreshCoinCache()
 			table.insert(coinCache, obj)
 		end
 	end
+end
+
+local function hasNearbyCoin(pos, radius)
+	refreshCoinCache()
+	for _, obj in ipairs(coinCache) do
+		if obj.Parent and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
+			if (obj.Position - pos).Magnitude <= radius then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function countNearbyCoins(pos, radius)
+	refreshCoinCache()
+	local count = 0
+	for _, obj in ipairs(coinCache) do
+		if obj.Parent and obj:GetAttribute("CFBusy") ~= true and obj.Transparency < 1 then
+			if (obj.Position - pos).Magnitude <= radius then
+				count = count + 1
+			end
+		end
+	end
+	return count
 end
 
 local function findNearestCoin(pos)
@@ -258,18 +214,36 @@ end
 -- ============================================================
 -- ОСНОВНОЙ ЦИКЛ
 -- ============================================================
+local lastDebug = 0
+
 local function mainLoop()
 	while State.Enabled and LP.Parent do
-		State.Role = detectRole()
-		State.IsLobby = checkLobby()
+		local char = LP.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+		if root and hum and hum.Health > 0 then
+			State.IsLobby = not hasNearbyCoin(root.Position, State.CoinRadius)
+		else
+			State.IsLobby = true
+		end
+
+		-- Отладка раз в 2 секунды
+		if tick() - lastDebug > 2 then
+			lastDebug = tick()
+			local totalCoins = 0
+			for _, obj in ipairs(Workspace:GetDescendants()) do
+				if isCoin(obj) then totalCoins = totalCoins + 1 end
+			end
+			local pos = root and root.Position or Vector3.new(0, 0, 0)
+			log("Всего монет:", totalCoins, "| Рядом:", countNearbyCoins(pos, State.CoinRadius), "| Лобби:", State.IsLobby, "| Farm:", State.Farm, "| Busy:", State.Busy)
+		end
 
 		if not State.Farm or State.IsLobby or State.Busy then
 			task.wait(0.25)
 			continue
 		end
 
-		local char = LP.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
 		if not root then
 			task.wait(0.25)
 			continue
@@ -310,7 +284,7 @@ local function mainLoop()
 end
 
 -- ============================================================
--- НОКЛИП (правильный — все части включая HumanoidRootPart)
+-- НОКЛИП (все части включая HumanoidRootPart)
 -- ============================================================
 RunService.Stepped:Connect(function()
 	if not State.Enabled then return end
@@ -453,7 +427,7 @@ local function buildMenu()
 
 	local counter = makeLabel("Собрано: 0", 256)
 	local status = makeLabel("Статус: ...", 282)
-	local roleLbl = makeLabel("Роль: ...", 308)
+	local coinCountLbl = makeLabel("Монет рядом: 0", 308)
 
 	local offBtn = makeButton("ВЫКЛЮЧИТЬ СКРИПТ", 338, Color3.fromRGB(180, 40, 40), function()
 		State.Enabled = false
@@ -489,10 +463,16 @@ local function buildMenu()
 				counter.Text = "Собрано: " .. State.Collected
 				if State.Enabled then
 					status.Text = State.IsLobby and "Статус: Лобби" or "Статус: Раунд"
-					roleLbl.Text = "Роль: " .. (State.Role or "нет")
+					local char = LP.Character
+					local root = char and char:FindFirstChild("HumanoidRootPart")
+					local nearby = 0
+					if root then
+						nearby = countNearbyCoins(root.Position, State.CoinRadius)
+					end
+					coinCountLbl.Text = "Монет рядом: " .. nearby
 				else
 					status.Text = "Статус: ВЫКЛ"
-					roleLbl.Text = "Роль: —"
+					coinCountLbl.Text = "Монет рядом: —"
 				end
 			end)
 			task.wait(0.3)
