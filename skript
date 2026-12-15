@@ -1,6 +1,6 @@
 -- ============================================================
--- XenoCoinFarm v3.5 — стабильная версия
--- Летит РОВНО на монету (в центр), останавливается, подбирает
+-- XenoCoinFarm v3.6 — плавный подлёт через AlignPosition
+-- Летит ровно на монету, плавно тормозит, подбирает
 -- Раунд = есть монета в радиусе 200, Лобби = нет монет
 -- Ноклип на всех частях включая HumanoidRootPart
 -- ============================================================
@@ -17,7 +17,7 @@ local LP = Players.LocalPlayer
 local State = {
 	Speed = 60,
 	OffsetY = 2.0,
-	ArriveDist = 2,         -- остановка ровно на монете
+	ArriveDist = 1.5,       -- остановка почти в центре монеты
 	Mode = "Normal",        -- "Normal" | "UnderMap"
 	Noclip = true,
 	Farm = true,
@@ -116,7 +116,7 @@ local function findNearestCoin(pos)
 end
 
 -- ============================================================
--- ДВИЖЕНИЕ
+-- ДВИЖЕНИЕ (AlignPosition — плавно тормозит у цели)
 -- ============================================================
 local function moveTo(targetPos, offsetY, onBack)
 	local char = LP.Character
@@ -127,12 +127,19 @@ local function moveTo(targetPos, offsetY, onBack)
 
 	hum.PlatformStand = true
 
-	local bv = Instance.new("BodyVelocity")
-	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-	bv.Velocity = Vector3.new(0, 0, 0)
-	bv.Parent = root
+	-- Создаём AlignPosition
+	local attach = Instance.new("Attachment")
+	attach.Parent = root
 
-	local goal = targetPos - Vector3.new(0, offsetY, 0)
+	local align = Instance.new("AlignPosition")
+	align.Attachment0 = attach
+	align.Mode = Enum.PositionAlignmentMode.OneAttachment
+	align.MaxForce = math.huge
+	align.MaxVelocity = State.Speed
+	align.Responsiveness = 25
+	align.Position = targetPos - Vector3.new(0, offsetY, 0)
+	align.Parent = root
+
 	local arrived = false
 	local start = os.clock()
 
@@ -148,17 +155,20 @@ local function moveTo(targetPos, offsetY, onBack)
 		end
 
 		local cur = root.Position
-		local dir = goal - cur
-		local dist = dir.Magnitude
+		local goal = targetPos - Vector3.new(0, offsetY, 0)
+		local dist = (goal - cur).Magnitude
 
 		if dist <= State.ArriveDist then
 			arrived = true
-			bv.Velocity = Vector3.new(0, 0, 0)
+			align.Enabled = false
 			conn:Disconnect()
 			return
 		end
 
-		bv.Velocity = dir.Unit * State.Speed
+		-- Если цель сдвинулась — обновляем
+		if (align.Position - goal).Magnitude > 1 then
+			align.Position = goal
+		end
 
 		if onBack then
 			root.CFrame = CFrame.new(cur) * CFrame.Angles(math.rad(-90), 0, 0)
@@ -170,8 +180,8 @@ local function moveTo(targetPos, offsetY, onBack)
 	end
 	if conn.Connected then conn:Disconnect() end
 
-	bv.Velocity = Vector3.new(0, 0, 0)
-	bv:Destroy()
+	align:Destroy()
+	attach:Destroy()
 
 	if root.Parent then
 		hum.PlatformStand = false
@@ -245,8 +255,6 @@ local function mainLoop()
 			coin:SetAttribute("CFBusy", true)
 		end
 
-		-- В обычном режиме offset = 0 → летим ровно в центр монеты
-		-- В режиме "под картой" offset = OffsetY и поворот на спину
 		local offsetY = (State.Mode == "UnderMap") and State.OffsetY or 0
 		local onBack = (State.Mode == "UnderMap")
 
