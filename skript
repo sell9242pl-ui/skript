@@ -1,7 +1,7 @@
 -- ============================================================
 -- AutoCoinFarm для Xeno — всё в одном скрипте
 -- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
--- Персонаж лежит на спине, пролетает под монетой
+-- Режимы: Обычный / Под картой (лёжа, не доработан)
 -- Лобби = мёртв или нет роли, Раунд = есть роль
 -- Сбор через firetouchinterest / Touched, счётчик по факту
 -- Кнопка полного отключения скрипта
@@ -23,6 +23,7 @@ local autoFarmEnabled = true
 local UNDER_COIN_OFFSET = 2.0
 local noclipEnabled = true
 local scriptEnabled = true
+local farmMode = "Normal"  -- "Normal" или "UnderMap"
 
 -- ========== ОТЛАДКА ==========
 local function log(...)
@@ -30,33 +31,77 @@ local function log(...)
 end
 
 -- ============================================================
--- ОПРЕДЕЛЕНИЕ ЛОББИ / РАУНД ПО РОЛИ
+-- ОПРЕДЕЛЕНИЕ РОЛИ (MM2)
 -- ============================================================
-local function detectRole()
-	local attr = LocalPlayer:GetAttribute("Role")
-	if not attr and LocalPlayer.Character then
-		attr = LocalPlayer.Character:GetAttribute("Role")
-	end
-	if attr then
-		local s = tostring(attr):lower()
-		if s:find("murder") then return "Murderer" end
-		if s:find("sheriff") then return "Sheriff" end
-		if s:find("innocent") then return "Innocent" end
-	end
+local MyRole = nil
 
-	local containers = {}
-	if LocalPlayer.Character then table.insert(containers, LocalPlayer.Character) end
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	if backpack then table.insert(containers, backpack) end
-
-	for _, container in ipairs(containers) do
-		for _, t in ipairs(container:GetChildren()) do
-			if t:IsA("Tool") then
-				local name = t.Name:lower()
-				if name:find("knife") then return "Murderer" end
-				if name:find("gun") or name:find("revolver") then return "Sheriff" end
+pcall(function()
+	local gameplay = game:GetService("ReplicatedStorage"):FindFirstChild("Gameplay")
+	if gameplay and gameplay:FindFirstChild("RoleSelect") then
+		gameplay.RoleSelect.OnClientEvent:Connect(function(...)
+			local args = {...}
+			for _, arg in ipairs(args) do
+				if type(arg) == "table" then
+					for player, role in pairs(arg) do
+						if player == LocalPlayer then
+							MyRole = tostring(role)
+						end
+					end
+				end
 			end
+		end)
+	end
+end)
+
+local function readRoleFromGUI()
+	pcall(function()
+		local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+		if not pgui then return end
+		local cp = pgui:FindFirstChild("CrossPlatform")
+		local rs = cp and cp:FindFirstChild("RoleSelection")
+		local desktop = rs and rs:FindFirstChild("Desktop")
+		local roleLabel = desktop and desktop:FindFirstChild("Role")
+		if roleLabel and roleLabel.Text and roleLabel.Text ~= "" and roleLabel.Text ~= "1" then
+			MyRole = roleLabel.Text
 		end
+	end)
+end
+
+local function getRoleFromTools()
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+
+	local function hasKnife(container)
+		if not container then return false end
+		for _, v in ipairs(container:GetChildren()) do
+			if v:IsA("Tool") and v.Name:lower():find("knife") then return true end
+		end
+		return false
+	end
+
+	local function hasGun(container)
+		if not container then return false end
+		for _, v in ipairs(container:GetChildren()) do
+			if v:IsA("Tool") and (v.Name:lower():find("gun") or v.Name:lower():find("sheriff")) then return true end
+		end
+		return false
+	end
+
+	if hasKnife(char) or hasKnife(backpack) then return "Murderer" end
+	if hasGun(char) or hasGun(backpack) then return "Sheriff" end
+	return nil
+end
+
+local function detectRole()
+	local toolRole = getRoleFromTools()
+	if toolRole then
+		MyRole = toolRole
+		return toolRole
+	end
+
+	readRoleFromGUI()
+	if MyRole and MyRole ~= "" and MyRole ~= "?" then
+		return MyRole
 	end
 
 	if LocalPlayer.Character then
@@ -183,9 +228,14 @@ local function flyToCoin(coin)
 
 	humanoid.PlatformStand = true
 	root.Anchored = true
-	layOnBack(root)
 
-	local targetPos = coin.Position - Vector3.new(0, UNDER_COIN_OFFSET, 0)
+	-- Режим "под картой" — лежит на спине, летит ниже монеты
+	if farmMode == "UnderMap" then
+		layOnBack(root)
+	end
+
+	local offsetY = (farmMode == "UnderMap") and UNDER_COIN_OFFSET or 0
+	local targetPos = coin.Position - Vector3.new(0, offsetY, 0)
 	local connection
 	local arrived = false
 
@@ -201,7 +251,7 @@ local function flyToCoin(coin)
 			return
 		end
 
-		local newCoinPos = coin.Position - Vector3.new(0, UNDER_COIN_OFFSET, 0)
+		local newCoinPos = coin.Position - Vector3.new(0, offsetY, 0)
 		if (newCoinPos - targetPos).Magnitude > 2 then
 			targetPos = newCoinPos
 		end
@@ -218,7 +268,12 @@ local function flyToCoin(coin)
 
 		local step = math.min(currentSpeed * dt, distance * 0.5)
 		local newPos = currentPos + direction.Unit * step
-		root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
+
+		if farmMode == "UnderMap" then
+			root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
+		else
+			root.CFrame = CFrame.new(newPos)
+		end
 	end)
 
 	local startTime = os.clock()
@@ -237,7 +292,7 @@ end
 -- ========== АВТО-ФАРМ ==========
 local function startAutoFarm()
 	task.spawn(function()
-		log("Авто-фарм запущен")
+		log("Авто-фарм запущен, режим:", farmMode)
 		while autoFarmEnabled and scriptEnabled and LocalPlayer.Parent do
 			if isInLobbyCache then
 				task.wait(0.5)
@@ -338,7 +393,7 @@ local function createMenu()
 	toggleButton.Parent = screenGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 280, 0, 370)
+	panel.Size = UDim2.new(0, 280, 0, 400)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	panel.Visible = false
@@ -442,9 +497,18 @@ local function createMenu()
 	noclipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 	noclipButton.Parent = panel
 
+	local modeButton = Instance.new("TextButton")
+	modeButton.Size = UDim2.new(1, -20, 0, 25)
+	modeButton.Position = UDim2.new(0, 10, 0, 340)
+	modeButton.Text = "Режим: Обычный"
+	modeButton.TextScaled = true
+	modeButton.BackgroundColor3 = Color3.fromRGB(60, 60, 180)
+	modeButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+	modeButton.Parent = panel
+
 	local scriptOffButton = Instance.new("TextButton")
 	scriptOffButton.Size = UDim2.new(1, -20, 0, 25)
-	scriptOffButton.Position = UDim2.new(0, 10, 0, 340)
+	scriptOffButton.Position = UDim2.new(0, 10, 0, 370)
 	scriptOffButton.Text = "Выкл скрипт"
 	scriptOffButton.TextScaled = true
 	scriptOffButton.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
@@ -500,12 +564,24 @@ local function createMenu()
 			or Color3.fromRGB(200, 60, 60)
 	end)
 
+	modeButton.MouseButton1Click:Connect(function()
+		if farmMode == "Normal" then
+			farmMode = "UnderMap"
+			modeButton.Text = "Режим: Под картой (не доработан)"
+			modeButton.BackgroundColor3 = Color3.fromRGB(180, 120, 40)
+		else
+			farmMode = "Normal"
+			modeButton.Text = "Режим: Обычный"
+			modeButton.BackgroundColor3 = Color3.fromRGB(60, 60, 180)
+		end
+		log("Режим фарма:", farmMode)
+	end)
+
 	scriptOffButton.MouseButton1Click:Connect(function()
 		scriptEnabled = false
 		autoFarmEnabled = false
 		noclipEnabled = false
 
-		-- Снимаем Anchored и возвращаем коллизии
 		local char = LocalPlayer.Character
 		if char then
 			local root = char:FindFirstChild("HumanoidRootPart")
