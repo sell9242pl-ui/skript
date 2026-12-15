@@ -1,12 +1,13 @@
--- AutoCoinFarm для Xeno (клиентский инжектор)
--- Всё в одном скрипте: меню + полёт + ноклип + локальный счётчик
+-- ============================================================
+-- AutoCoinFarm для Xeno — всё в одном скрипте
+-- Меню в CoreGui, отладка через print, автопоиск монет
+-- ============================================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 -- ========== НАСТРОЙКИ ==========
 local ARRIVE_DISTANCE = 4
@@ -14,21 +15,58 @@ local RESPAWN_TIME = 8
 local DEFAULT_SPEED = 60
 local currentSpeed = DEFAULT_SPEED
 local coinsCollected = 0
+local autoFarmEnabled = true
 
--- ========== ПОИСК ПАПКИ С МОНЕТАМИ ==========
--- Пробуем найти папку Coins в Workspace; если нет — ищем любые Part с именем Coin
-local function getCoinsFolder()
-	local folder = Workspace:FindFirstChild("Coins")
-	if folder then return folder end
-	return Workspace
+-- ========== ОТЛАДКА ==========
+local function log(...)
+	print("[XenoCoinFarm]", ...)
+end
+
+-- ========== ПОЛУЧЕНИЕ GUI-КОНТЕЙНЕРА ==========
+local function getGuiParent()
+	-- Пробуем gethui() (Xeno/Synapse), потом CoreGui, потом PlayerGui
+	if gethui then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			return hui
+		end
+	end
+	local ok, coreGui = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if ok and coreGui then
+		return coreGui
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- ========== ПОИСК МОНЕТ ==========
+-- Ищем объекты, которые могут быть монетами:
+-- 1) в папке Coins
+-- 2) по имени Coin
+-- 3) по атрибуту Coin
+-- 4) по имени, содержащему "coin" (без учёта регистра)
+local function isCoinCandidate(obj)
+	if not obj:IsA("BasePart") then return false end
+	local name = obj.Name:lower()
+	if name == "coin" or name:find("coin") then return true end
+	if obj:GetAttribute("Coin") then return true end
+	return false
 end
 
 local function getAvailableCoins()
-	local folder = getCoinsFolder()
 	local list = {}
-	for _, obj in folder:GetDescendants() do
-		if obj:IsA("BasePart") and (obj.Name == "Coin" or obj:GetAttribute("Coin")) then
-			if obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
+	local folder = Workspace:FindFirstChild("Coins")
+
+	if folder then
+		for _, obj in folder:GetDescendants() do
+			if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
+				table.insert(list, obj)
+			end
+		end
+	else
+		for _, obj in Workspace:GetDescendants() do
+			if isCoinCandidate(obj) and obj:GetAttribute("XenoAvailable") ~= false and obj.Transparency < 1 then
 				table.insert(list, obj)
 			end
 		end
@@ -56,7 +94,7 @@ local function setNoClip(character, enabled)
 	end
 end
 
--- ========== ПОЛЁТ К МОНЕТЕ ==========
+-- ========== ПОЛЁТ ==========
 local function flyToCoin(coin)
 	local character = LocalPlayer.Character
 	if not character then return false end
@@ -106,16 +144,10 @@ local function flyToCoin(coin)
 	return arrived
 end
 
--- ========== ЛОКАЛЬНЫЙ СЧЁТЧИК ==========
-local function addCoinCount()
-	coinsCollected = coinsCollected + 1
-end
-
--- ========== АВТО-ФАРМ ЦИКЛ ==========
-local autoFarmEnabled = true
-
+-- ========== АВТО-ФАРМ ==========
 local function startAutoFarm()
 	task.spawn(function()
+		log("Авто-фарм запущен")
 		while autoFarmEnabled and LocalPlayer.Parent do
 			local character = LocalPlayer.Character
 			if not character then
@@ -139,7 +171,8 @@ local function startAutoFarm()
 
 			if success then
 				coin.Transparency = 1
-				addCoinCount()
+				coinsCollected = coinsCollected + 1
+				log("Собрана монета, всего:", coinsCollected)
 				task.delay(RESPAWN_TIME, function()
 					if coin and coin.Parent then
 						coin.Transparency = 0
@@ -154,19 +187,22 @@ local function startAutoFarm()
 
 			task.wait(0.1)
 		end
+		log("Авто-фарм остановлен")
 	end)
 end
 
 -- ========== МЕНЮ ==========
 local function createMenu()
-	-- Удаляем старое меню, если есть
-	local old = PlayerGui:FindFirstChild("XenoCoinMenu")
+	local parent = getGuiParent()
+	log("GUI parent:", parent and parent:GetFullName() or "nil")
+
+	local old = parent:FindFirstChild("XenoCoinMenu")
 	if old then old:Destroy() end
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "XenoCoinMenu"
 	screenGui.ResetOnSpawn = false
-	screenGui.Parent = PlayerGui
+	screenGui.Parent = parent
 
 	local toggleButton = Instance.new("TextButton")
 	toggleButton.Size = UDim2.new(0, 130, 0, 40)
@@ -247,6 +283,7 @@ local function createMenu()
 		currentSpeed = num
 		slider.Text = tostring(num)
 		valueLabel.Text = tostring(num)
+		log("Скорость установлена:", num)
 	end
 
 	applyButton.MouseButton1Click:Connect(applySpeed)
@@ -267,25 +304,31 @@ local function createMenu()
 		panel.Visible = not panel.Visible
 	end)
 
-	-- Обновление счётчика
 	task.spawn(function()
 		while screenGui.Parent do
 			counterLabel.Text = "Собрано: " .. coinsCollected
 			task.wait(0.2)
 		end
 	end)
+
+	log("Меню создано успешно")
 end
 
--- ========== ЗАПУСК ==========
-createMenu()
-startAutoFarm()
+-- ========== ЗАПУСК С pcall ==========
+local ok, err = pcall(function()
+	createMenu()
+	startAutoFarm()
 
--- Если персонаж ресетится — перезапускаем цикл
-LocalPlayer.CharacterAdded:Connect(function()
-	task.wait(1)
-	if autoFarmEnabled then
-		startAutoFarm()
-	end
+	LocalPlayer.CharacterAdded:Connect(function()
+		task.wait(1)
+		if autoFarmEnabled then
+			startAutoFarm()
+		end
+	end)
+
+	log("Скрипт полностью загружен. Скорость:", currentSpeed)
 end)
 
-print("[XenoCoinFarm] Загружено. Скорость:", currentSpeed)
+if not ok then
+	warn("[XenoCoinFarm] ОШИБКА:", err)
+end
