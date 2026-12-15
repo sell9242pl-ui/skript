@@ -3,7 +3,8 @@
 -- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
 -- Персонаж лежит на спине, пролетает под монетой
 -- Лобби = мёртв или нет роли, Раунд = есть роль
--- Anchored на время полёта, фиксированная цель
+-- Сбор через firetouchinterest / Touched, счётчик по факту
+-- Кнопка полного отключения скрипта
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -21,6 +22,7 @@ local coinsCollected = 0
 local autoFarmEnabled = true
 local UNDER_COIN_OFFSET = 2.0
 local noclipEnabled = true
+local scriptEnabled = true
 
 -- ========== ОТЛАДКА ==========
 local function log(...)
@@ -84,7 +86,9 @@ local isInLobbyCache = true
 task.spawn(function()
 	while true do
 		task.wait(0.2)
-		isInLobbyCache = isInLobby()
+		if scriptEnabled then
+			isInLobbyCache = isInLobby()
+		end
 	end
 end)
 
@@ -139,8 +143,38 @@ local function layOnBack(root)
 	root.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-90), 0, 0)
 end
 
--- ========== ПОЛЁТ ПОД МОНЕТОЙ (С ANCHOR И ФИКСАЦИЕЙ ЦЕЛИ) ==========
+-- ========== ИМИТАЦИЯ КАСАНИЯ ==========
+local function tryTouchCoin(coin, character)
+	if not coin or not coin.Parent or not character then return false end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+
+	if firetouchinterest then
+		local ok = pcall(function()
+			firetouchinterest(root, coin, 0)
+			task.wait(0.02)
+			firetouchinterest(root, coin, 1)
+		end)
+		if ok then
+			log("firetouchinterest сработал")
+			return true
+		end
+	end
+
+	local ok2 = pcall(function()
+		coin.Touched:Fire(root)
+	end)
+	if ok2 then
+		log("Touched:Fire сработал")
+		return true
+	end
+
+	return false
+end
+
+-- ========== ПОЛЁТ ПОД МОНЕТОЙ ==========
 local function flyToCoin(coin)
+	if not scriptEnabled then return false end
 	local character = LocalPlayer.Character
 	if not character then return false end
 	local root = character:FindFirstChild("HumanoidRootPart")
@@ -156,6 +190,11 @@ local function flyToCoin(coin)
 	local arrived = false
 
 	connection = RunService.Heartbeat:Connect(function(dt)
+		if not scriptEnabled then
+			arrived = false
+			connection:Disconnect()
+			return
+		end
 		if not coin or not coin.Parent then
 			arrived = false
 			connection:Disconnect()
@@ -199,7 +238,7 @@ end
 local function startAutoFarm()
 	task.spawn(function()
 		log("Авто-фарм запущен")
-		while autoFarmEnabled and LocalPlayer.Parent do
+		while autoFarmEnabled and scriptEnabled and LocalPlayer.Parent do
 			if isInLobbyCache then
 				task.wait(0.5)
 				continue
@@ -226,15 +265,31 @@ local function startAutoFarm()
 			local success = flyToCoin(coin)
 
 			if success then
-				coin.Transparency = 1
-				coinsCollected = coinsCollected + 1
-				log("Собрана монета, всего:", coinsCollected)
-				task.delay(RESPAWN_TIME, function()
-					if coin and coin.Parent then
-						coin.Transparency = 0
-						coin:SetAttribute("XenoAvailable", true)
+				tryTouchCoin(coin, character)
+				task.wait(0.05)
+
+				local collected = false
+				if not coin.Parent then
+					collected = true
+				elseif coin.Transparency >= 1 then
+					collected = true
+				end
+
+				if collected then
+					coinsCollected = coinsCollected + 1
+					log("Собрана монета, всего:", coinsCollected)
+				else
+					tryTouchCoin(coin, character)
+					task.wait(0.05)
+					if not coin.Parent or coin.Transparency >= 1 then
+						coinsCollected = coinsCollected + 1
+						log("Собрана со второй попытки, всего:", coinsCollected)
+					else
+						log("Монета не собралась, пропускаем")
 					end
-				end)
+				end
+
+				coin:SetAttribute("XenoAvailable", true)
 			else
 				if coin and coin.Parent then
 					coin:SetAttribute("XenoAvailable", true)
@@ -251,6 +306,7 @@ end
 -- НОКЛИП
 -- ============================================================
 RunService.Stepped:Connect(function()
+	if not scriptEnabled then return end
 	if not LocalPlayer.Character then return end
 	if noclipEnabled or (autoFarmEnabled and not isInLobbyCache) then
 		for _, p in ipairs(LocalPlayer.Character:GetDescendants()) do
@@ -282,7 +338,7 @@ local function createMenu()
 	toggleButton.Parent = screenGui
 
 	local panel = Instance.new("Frame")
-	panel.Size = UDim2.new(0, 280, 0, 340)
+	panel.Size = UDim2.new(0, 280, 0, 370)
 	panel.Position = UDim2.new(0, 10, 0, 60)
 	panel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	panel.Visible = false
@@ -386,6 +442,15 @@ local function createMenu()
 	noclipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
 	noclipButton.Parent = panel
 
+	local scriptOffButton = Instance.new("TextButton")
+	scriptOffButton.Size = UDim2.new(1, -20, 0, 25)
+	scriptOffButton.Position = UDim2.new(0, 10, 0, 340)
+	scriptOffButton.Text = "Выкл скрипт"
+	scriptOffButton.TextScaled = true
+	scriptOffButton.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+	scriptOffButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+	scriptOffButton.Parent = panel
+
 	local function applySpeed()
 		local num = tonumber(slider.Text)
 		if not num then
@@ -435,6 +500,36 @@ local function createMenu()
 			or Color3.fromRGB(200, 60, 60)
 	end)
 
+	scriptOffButton.MouseButton1Click:Connect(function()
+		scriptEnabled = false
+		autoFarmEnabled = false
+		noclipEnabled = false
+
+		-- Снимаем Anchored и возвращаем коллизии
+		local char = LocalPlayer.Character
+		if char then
+			local root = char:FindFirstChild("HumanoidRootPart")
+			if root then root.Anchored = false end
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then hum.PlatformStand = false end
+			for _, p in ipairs(char:GetDescendants()) do
+				if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+					p.CanCollide = true
+				end
+			end
+		end
+
+		scriptOffButton.Text = "Скрипт выключен"
+		scriptOffButton.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+		scriptOffButton.Active = false
+		toggleFarmButton.Text = "Старт"
+		toggleFarmButton.BackgroundColor3 = Color3.fromRGB(60, 180, 60)
+		noclipButton.Text = "Noclip: ВЫКЛ"
+		noclipButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+
+		log("Скрипт полностью выключен")
+	end)
+
 	toggleButton.MouseButton1Click:Connect(function()
 		panel.Visible = not panel.Visible
 	end)
@@ -442,9 +537,14 @@ local function createMenu()
 	task.spawn(function()
 		while screenGui.Parent do
 			counterLabel.Text = "Собрано: " .. coinsCollected
-			stateLabel.Text = isInLobbyCache and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
-			local role = detectRole()
-			roleLabel.Text = "Роль: " .. (role or "нет")
+			if scriptEnabled then
+				stateLabel.Text = isInLobbyCache and "Статус: Лобби (ожидание)" or "Статус: Раунд (фарм)"
+				local role = detectRole()
+				roleLabel.Text = "Роль: " .. (role or "нет")
+			else
+				stateLabel.Text = "Статус: ВЫКЛ"
+				roleLabel.Text = "Роль: —"
+			end
 			task.wait(0.3)
 		end
 	end)
@@ -459,7 +559,7 @@ local ok, err = pcall(function()
 
 	LocalPlayer.CharacterAdded:Connect(function()
 		task.wait(1)
-		if autoFarmEnabled then
+		if autoFarmEnabled and scriptEnabled then
 			startAutoFarm()
 		end
 	end)
