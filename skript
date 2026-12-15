@@ -1,10 +1,9 @@
 -- ============================================================
 -- AutoCoinFarm для Xeno — всё в одном скрипте
--- Меню в CoreGui, постоянный noclip, проверка лобби/раунд
--- Режимы: Обычный / Под картой (лёжа, не доработан)
--- Лобби = мёртв или нет роли, Раунд = есть роль
--- Сбор через firetouchinterest / Touched, счётчик по факту
--- Кнопка полного отключения скрипта
+-- Физическое движение через AssemblyLinearVelocity
+-- Ноклип только на частях кроме HumanoidRootPart
+-- Сбор через firetouchinterest / Touched
+-- Режимы: Обычный / Под картой (лёжа)
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -14,7 +13,7 @@ local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
 -- ========== НАСТРОЙКИ ==========
-local ARRIVE_DISTANCE = 4
+local ARRIVE_DISTANCE = 5
 local RESPAWN_TIME = 8
 local DEFAULT_SPEED = 60
 local currentSpeed = DEFAULT_SPEED
@@ -23,7 +22,7 @@ local autoFarmEnabled = true
 local UNDER_COIN_OFFSET = 2.0
 local noclipEnabled = true
 local scriptEnabled = true
-local farmMode = "Normal"  -- "Normal" или "UnderMap"
+local farmMode = "Normal"
 
 -- ========== ОТЛАДКА ==========
 local function log(...)
@@ -182,12 +181,6 @@ local function findNearestCoin(position)
 	return nearest
 end
 
--- ========== ПОВОРОТ НА СПИНУ ==========
-local function layOnBack(root)
-	local pos = root.Position
-	root.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-90), 0, 0)
-end
-
 -- ========== ИМИТАЦИЯ КАСАНИЯ ==========
 local function tryTouchCoin(coin, character)
 	if not coin or not coin.Parent or not character then return false end
@@ -201,7 +194,6 @@ local function tryTouchCoin(coin, character)
 			firetouchinterest(root, coin, 1)
 		end)
 		if ok then
-			log("firetouchinterest сработал")
 			return true
 		end
 	end
@@ -210,14 +202,13 @@ local function tryTouchCoin(coin, character)
 		coin.Touched:Fire(root)
 	end)
 	if ok2 then
-		log("Touched:Fire сработал")
 		return true
 	end
 
 	return false
 end
 
--- ========== ПОЛЁТ ПОД МОНЕТОЙ ==========
+-- ========== ПОЛЁТ ЧЕРЕЗ ФИЗИКУ ==========
 local function flyToCoin(coin)
 	if not scriptEnabled then return false end
 	local character = LocalPlayer.Character
@@ -227,15 +218,21 @@ local function flyToCoin(coin)
 	if not root or not humanoid then return false end
 
 	humanoid.PlatformStand = true
-	root.Anchored = true
 
-	-- Режим "под картой" — лежит на спине, летит ниже монеты
+	-- В режиме "под картой" поворачиваем на спину
 	if farmMode == "UnderMap" then
-		layOnBack(root)
+		root.CFrame = CFrame.new(root.Position) * CFrame.Angles(math.rad(-90), 0, 0)
 	end
 
 	local offsetY = (farmMode == "UnderMap") and UNDER_COIN_OFFSET or 0
 	local targetPos = coin.Position - Vector3.new(0, offsetY, 0)
+
+	-- Создаём BodyVelocity для физического движения
+	local bv = Instance.new("BodyVelocity")
+	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+	bv.Velocity = Vector3.new(0, 0, 0)
+	bv.Parent = root
+
 	local connection
 	local arrived = false
 
@@ -256,23 +253,24 @@ local function flyToCoin(coin)
 			targetPos = newCoinPos
 		end
 
-		local currentPos = root.CFrame.Position
+		local currentPos = root.Position
 		local direction = targetPos - currentPos
 		local distance = direction.Magnitude
 
 		if distance <= ARRIVE_DISTANCE then
 			arrived = true
+			bv.Velocity = Vector3.new(0, 0, 0)
 			connection:Disconnect()
 			return
 		end
 
-		local step = math.min(currentSpeed * dt, distance * 0.5)
-		local newPos = currentPos + direction.Unit * step
+		-- Двигаемся физически
+		local dir = direction.Unit
+		bv.Velocity = dir * currentSpeed
 
+		-- В режиме "под картой" держим поворот на спину
 		if farmMode == "UnderMap" then
-			root.CFrame = CFrame.new(newPos) * CFrame.Angles(math.rad(-90), 0, 0)
-		else
-			root.CFrame = CFrame.new(newPos)
+			root.CFrame = CFrame.new(root.Position) * CFrame.Angles(math.rad(-90), 0, 0)
 		end
 	end)
 
@@ -284,7 +282,7 @@ local function flyToCoin(coin)
 		connection:Disconnect()
 	end
 
-	root.Anchored = false
+	bv:Destroy()
 	humanoid.PlatformStand = false
 	return arrived
 end
@@ -320,8 +318,9 @@ local function startAutoFarm()
 			local success = flyToCoin(coin)
 
 			if success then
+				-- Пытаемся собрать
 				tryTouchCoin(coin, character)
-				task.wait(0.05)
+				task.wait(0.1)
 
 				local collected = false
 				if not coin.Parent then
@@ -334,13 +333,14 @@ local function startAutoFarm()
 					coinsCollected = coinsCollected + 1
 					log("Собрана монета, всего:", coinsCollected)
 				else
+					-- Вторая попытка
 					tryTouchCoin(coin, character)
-					task.wait(0.05)
+					task.wait(0.1)
 					if not coin.Parent or coin.Transparency >= 1 then
 						coinsCollected = coinsCollected + 1
 						log("Собрана со второй попытки, всего:", coinsCollected)
 					else
-						log("Монета не собралась, пропускаем")
+						log("Монета не собралась")
 					end
 				end
 
@@ -358,14 +358,16 @@ local function startAutoFarm()
 end
 
 -- ============================================================
--- НОКЛИП
+-- НОКЛИП (только части кроме HumanoidRootPart)
 -- ============================================================
 RunService.Stepped:Connect(function()
 	if not scriptEnabled then return end
 	if not LocalPlayer.Character then return end
 	if noclipEnabled or (autoFarmEnabled and not isInLobbyCache) then
 		for _, p in ipairs(LocalPlayer.Character:GetDescendants()) do
-			if p:IsA("BasePart") then p.CanCollide = false end
+			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+				p.CanCollide = false
+			end
 		end
 	end
 end)
@@ -525,7 +527,6 @@ local function createMenu()
 		currentSpeed = num
 		slider.Text = tostring(num)
 		valueLabel.Text = tostring(num)
-		log("Скорость установлена:", num)
 	end
 
 	local function applyOffset()
@@ -538,7 +539,6 @@ local function createMenu()
 		UNDER_COIN_OFFSET = num
 		offsetBox.Text = tostring(num)
 		offsetLabel.Text = "Смещение вниз: " .. num
-		log("Смещение установлено:", num)
 	end
 
 	applyButton.MouseButton1Click:Connect(applySpeed)
@@ -574,7 +574,6 @@ local function createMenu()
 			modeButton.Text = "Режим: Обычный"
 			modeButton.BackgroundColor3 = Color3.fromRGB(60, 60, 180)
 		end
-		log("Режим фарма:", farmMode)
 	end)
 
 	scriptOffButton.MouseButton1Click:Connect(function()
@@ -589,7 +588,7 @@ local function createMenu()
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			if hum then hum.PlatformStand = false end
 			for _, p in ipairs(char:GetDescendants()) do
-				if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+				if p:IsA("BasePart") then
 					p.CanCollide = true
 				end
 			end
@@ -602,8 +601,6 @@ local function createMenu()
 		toggleFarmButton.BackgroundColor3 = Color3.fromRGB(60, 180, 60)
 		noclipButton.Text = "Noclip: ВЫКЛ"
 		noclipButton.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
-
-		log("Скрипт полностью выключен")
 	end)
 
 	toggleButton.MouseButton1Click:Connect(function()
@@ -624,11 +621,9 @@ local function createMenu()
 			task.wait(0.3)
 		end
 	end)
-
-	log("Меню создано успешно")
 end
 
--- ========== ЗАПУСК С pcall ==========
+-- ========== ЗАПУСК ==========
 local ok, err = pcall(function()
 	createMenu()
 	startAutoFarm()
@@ -639,8 +634,6 @@ local ok, err = pcall(function()
 			startAutoFarm()
 		end
 	end)
-
-	log("Скрипт полностью загружен. Скорость:", currentSpeed)
 end)
 
 if not ok then
